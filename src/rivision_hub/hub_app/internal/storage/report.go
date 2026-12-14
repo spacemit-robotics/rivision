@@ -231,12 +231,16 @@ func (d *ReportDAO) Save(r *Report) error {
 	return nil
 }
 
-// Get 按 id 取一份报告.
-func (d *ReportDAO) Get(id string) (*Report, error) {
+// Get 按 id 取一份报告 (带归属校验).
+//
+// 越权时返回 sql.ErrNoRows, 与 "不存在" 不可区分, 避免泄漏 ID 是否有效.
+func (d *ReportDAO) Get(id string, scope ReportScope) (*Report, error) {
+	sc, sargs := scope.scopeCond("reports")
+	args := append([]any{id}, sargs...)
 	row := d.db.QueryRow(`
 		SELECT id, session_id, user_id, report_type, format, title, content,
 		       time_start, time_end, camera_ids, created_at
-		FROM reports WHERE id = ?`, id)
+		FROM reports WHERE id = ?`+sc, args...)
 
 	r, err := scanReport(row)
 	if err != nil {
@@ -257,8 +261,33 @@ type ListOptions struct {
 	Offset int
 }
 
+// ReportScope 限定报告查询的可见范围.
+//
+// 报告含用户会话关联信息、摄像头与分析数据, 属敏感数据, 因此归属限制由
+// DAO 层统一执行, 而不是依赖调用方记得加过滤条件.
+//
+//   - All=true      : 管理员, 不限归属
+//   - 否则 UserID 非空: 仅可见该用户的报告
+//   - 否则           : 什么都看不到 (未鉴权/无归属)
+type ReportScope struct {
+	UserID string
+	All    bool
+}
+
+// scopeCond 生成归属过滤 SQL 片段 (含前导 AND).
+func (s ReportScope) scopeCond(alias string) (string, []any) {
+	if s.All {
+		return "", nil
+	}
+	if s.UserID == "" {
+		// 无归属 ⇒ 恒假, 杜绝"忘记传 scope 就全量泄漏".
+		return " AND 1=0", nil
+	}
+	return fmt.Sprintf(" AND %s.user_id = ?", alias), []any{s.UserID}
+}
+
 // List 按条件列出报告 (按创建时间倒序).
-func (d *ReportDAO) List(opts ListOptions) ([]*Report, error) {
+func (d *ReportDAO) List(opts ListOptions, scope ReportScope) ([]*Report, error) {
 	query := `SELECT id, session_id, user_id, report_type, format, title, content,
 	                 time_start, time_end, camera_ids, created_at
 	          FROM reports WHERE 1=1`
@@ -284,6 +313,11 @@ func (d *ReportDAO) List(opts ListOptions) ([]*Report, error) {
 		query += ` AND created_at <= ?`
 		args = append(args, opts.Until)
 	}
+
+	// 归属限制 (必须最后拼接, 保证对任何调用方都生效).
+	sc, sargs := scope.scopeCond("reports")
+	query += sc
+	args = append(args, sargs...)
 
 	query += ` ORDER BY created_at DESC`
 
@@ -326,7 +360,7 @@ func (d *ReportDAO) List(opts ListOptions) ([]*Report, error) {
 //	  - >= 3 字符的词 → FTS5 MATCH (加引号做 phrase 精确匹配)
 //	  - < 3 字符的词 → LIKE 兜底
 //	Hub 侧采用同一策略, 保证两边检索语义一致.
-func (d *ReportDAO) Search(query string, limit int) ([]*Report, error) {
+func (d *ReportDAO) Search(query string, limit int, scope ReportScope) ([]*Report, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -335,17 +369,22 @@ func (d *ReportDAO) Search(query string, limit int) ([]*Report, error) {
 
 	// 全部词都 < 3 字符 ⇒ FTS5 不可用, 全走 LIKE.
 	if matchExpr == "" {
-		return d.searchByLike(query, shortTokens, limit)
+		return d.searchByLike(query, shortTokens, limit, scope)
 	}
+
+	sc, sargs := scope.scopeCond("r")
+	ftsArgs := []any{matchExpr}
+	ftsArgs = append(ftsArgs, sargs...)
+	ftsArgs = append(ftsArgs, limit)
 
 	rows, err := d.db.Query(`
 		SELECT r.id, r.session_id, r.user_id, r.report_type, r.format, r.title, r.content,
 		       r.time_start, r.time_end, r.camera_ids, r.created_at
 		FROM reports_fts f
 		JOIN reports r ON r.rowid = f.rowid
-		WHERE reports_fts MATCH ?
+		WHERE reports_fts MATCH ?`+sc+`
 		ORDER BY bm25(reports_fts)
-		LIMIT ?`, matchExpr, limit)
+		LIMIT ?`, ftsArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("search reports: %w", err)
 	}
@@ -369,7 +408,7 @@ func (d *ReportDAO) Search(query string, limit int) ([]*Report, error) {
 	//   才使用. 原因: 短词是逐字拆的 (如 "周报" → "周"+"报"),
 	//   与长词的 AND 语义无法混用, 强行合并会引入误召回.
 	if len(out) == 0 && len(shortTokens) > 0 {
-		extra, err := d.searchByLike(query, shortTokens, limit)
+		extra, err := d.searchByLike(query, shortTokens, limit, scope)
 		if err != nil {
 			return out, nil // 兜底失败不影响已有结果
 		}
@@ -389,17 +428,22 @@ func (d *ReportDAO) Search(query string, limit int) ([]*Report, error) {
 //	为什么需要这个兜底:
 //	  FTS5 trigram 要求查询词 >= 3 rune, 2 字中文词无法走 FTS5;
 //	  LIKE 虽慢, 但报告表规模小 (每日/每周几条), 完全可接受.
-func (d *ReportDAO) searchByLike(query string, tokens []string, limit int) ([]*Report, error) {
+func (d *ReportDAO) searchByLike(query string, tokens []string, limit int, scope ReportScope) ([]*Report, error) {
 	if limit <= 0 || len(tokens) == 0 {
 		return nil, nil
 	}
 
 	// 每个 token 都必须出现 (AND 语义).
 	conds := make([]string, 0, len(tokens))
-	args := make([]any, 0, len(tokens)*2+1)
+	args := make([]any, 0, len(tokens)*2+2)
 	for _, t := range tokens {
 		conds = append(conds, "(r.title LIKE ? OR r.content LIKE ?)")
 		args = append(args, "%"+t+"%", "%"+t+"%")
+	}
+	// 归属限制.
+	if sc, sargs := scope.scopeCond("r"); sc != "" {
+		conds = append(conds, strings.TrimPrefix(sc, " AND "))
+		args = append(args, sargs...)
 	}
 	args = append(args, limit)
 

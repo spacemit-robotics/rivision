@@ -251,11 +251,16 @@ func (h *HybridSearch) buildQdrantFilter(req HybridSearchRequest) *vector.Filter
 		return nil
 	}
 	f := &vector.Filter{}
-	for _, camID := range req.CameraIDs {
+	// ★ 多摄像头必须用 match_any (OR 语义).
+	//
+	//	每个摄像头一个 Must 条件是 AND 语义: Qdrant 会要求同一个点的
+	//	camera_id 同时等于多个不同值 ⇒ 永远不命中, 多摄像头混合检索
+	//	的向量结果全空, 只剩关键词检索.
+	if len(req.CameraIDs) > 0 {
 		f.Must = append(f.Must, vector.Condition{
 			Field: "camera_id",
-			Op:    "match",
-			Value: camID,
+			Op:    "match_any",
+			Value: req.CameraIDs,
 		})
 	}
 	if req.TimeStart > 0 {

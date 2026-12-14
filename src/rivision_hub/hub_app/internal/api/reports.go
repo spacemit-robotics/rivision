@@ -49,12 +49,20 @@ func (h *Handlers) ListReports(c *gin.Context) {
 		return
 	}
 
+	// 报告含用户会话、摄像头与分析数据, 必须按归属过滤:
+	// 管理员可看全部, 其余只能看自己的; user_id 查询参数不再被信任.
+	scope := reportScopeOf(c)
+
 	opts := storage.ListOptions{
 		SessionID:  c.Query("session_id"),
 		UserID:     c.Query("user_id"),
 		ReportType: c.Query("report_type"),
 		Limit:      parseIntQuery(c, "limit", 50),
 		Offset:     parseIntQuery(c, "offset", 0),
+	}
+	if !scope.All {
+		// 非管理员: 忽略 user_id 参数, 强制为自己的报告.
+		opts.UserID = scope.UserID
 	}
 	if v := c.Query("since"); v != "" {
 		opts.Since = parseInt64Query(c, "since")
@@ -63,7 +71,7 @@ func (h *Handlers) ListReports(c *gin.Context) {
 		opts.Until = parseInt64Query(c, "until")
 	}
 
-	reports, err := h.reportDAO.List(opts)
+	reports, err := h.reportDAO.List(opts, scope)
 	if err != nil {
 		h.logger.Error("ListReports failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -110,7 +118,7 @@ func (h *Handlers) SearchReports(c *gin.Context) {
 	}
 
 	limit := parseIntQuery(c, "limit", 20)
-	reports, err := h.reportDAO.Search(q, limit)
+	reports, err := h.reportDAO.Search(q, limit, reportScopeOf(c))
 	if err != nil {
 		// FTS5 语法错误 (如不平衡引号) 也走这里 —— 返回 400 更贴切.
 		h.logger.Warn("SearchReports failed", "query", q, "error", err)
@@ -147,7 +155,7 @@ func (h *Handlers) GetReport(c *gin.Context) {
 	}
 
 	id := c.Param("id")
-	report, err := h.reportDAO.Get(id)
+	report, err := h.reportDAO.Get(id, reportScopeOf(c))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -168,6 +176,21 @@ func (h *Handlers) GetReport(c *gin.Context) {
 		"success": true,
 		"data":    report,
 	})
+}
+
+// reportScopeOf 由认证上下文构造报告可见范围.
+//
+// 管理员不限归属; 普通用户仅限自己的报告; 未鉴权时 UserID 为空,
+// DAO 会因此返回空结果 (而不是全部).
+//
+// ★ 这里刻意不用 userIDOf: 它在无认证时返回 "anonymous",
+//   会让匿名请求命中 user_id="anonymous" 的报告.
+func reportScopeOf(c *gin.Context) storage.ReportScope {
+	if isAdmin(c) {
+		return storage.ReportScope{All: true}
+	}
+	uid, _ := subjectOf(c)
+	return storage.ReportScope{UserID: uid}
 }
 
 // parseIntQuery 解析整数 query 参数, 缺省用 def, 非法值也用 def.

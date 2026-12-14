@@ -1036,6 +1036,20 @@ func (cc *controlCall) Call(ctx context.Context, method string, controller *Cont
 					// P0 FIX: retryable 错误重试失败后，如果是 lease 相关错误，先 reconnect 再重试。
 					// ControllerLeaseExpired/ControllerBusy 的 retryable=true 但必须先获取新 lease。
 					//
+					// ★ 租约获取自身失败时不得再次刷新租约 (2026-12-14 P1):
+					//   controller.acquire 就是 refreshLease 内部发起的调用.
+					//   若它失败后又走 refreshLease → Renew/Acquire, 会形成
+					//   自我递归; 配合 LeaseManager 的锁就是死锁.
+					//   这类错误直接冒泡, 由外层 (Client.Connect 的重试循环 /
+					//   retryWithLeaseBackoff) 统一决定退避与重连.
+					if method == "controller.acquire" {
+						cc.client.log.Debug().
+							Err(err2).
+							Str("code", string(retryErr.Code)).
+							Msg("controller.acquire failed; bubbling up to outer lease retry")
+						return err2
+					}
+
 					// 短路前置守卫 (2026-08-31 P0-FIX):
 					//   本 controlCall.Call 既可能来自 Client.Connect 的初始获取阶段
 					//   (lease.Acquire → controller.acquire),也可能来自用户级调用
@@ -1099,6 +1113,12 @@ func (cc *controlCall) Call(ctx context.Context, method string, controller *Cont
 		if errors.As(err, &callErr) {
 			switch callErr.Code {
 			case ErrControllerLeaseExpired, ErrControllerBusy:
+				// ★ controller.acquire 自身失败时不再进入退避重试 (2026-12-14 P1):
+				//   retryWithLeaseBackoff 内部同样会刷新租约, 对 acquire 而言
+				//   是自我递归; 交给外层 Connect 重试循环统一处理.
+				if method == "controller.acquire" {
+					return err
+				}
 				// P1-6 修复: lease 错误使用指数退避重连，而非单次重试。
 				// vision-taskd 重启期间可能需要多次重试才能恢复。
 				return cc.retryWithLeaseBackoff(ctx, method, req, callErr.Code, result)

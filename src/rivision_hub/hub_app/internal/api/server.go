@@ -680,9 +680,15 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	//
 	//	报告落 reports 表后, 提供查询与全文检索入口.
 	//	这让"视频→知识→对话→价值"链路里的"知识"不再只存在于 session metadata.
-	v1.GET("/reports", s.h.ListReports)
-	v1.GET("/reports/search", s.h.SearchReports)
-	v1.GET("/reports/:id", s.h.GetReport)
+	//
+	// ★ 必须鉴权: 报告含会话关联信息、摄像头与业务分析数据. 处理器内部
+	//   还会按归属过滤 (reportScopeOf), 两层防护.
+	reports := v1.Group("/reports", s.authM.RequireAuth())
+	{
+		reports.GET("", s.h.ListReports)
+		reports.GET("/search", s.h.SearchReports)
+		reports.GET("/:id", s.h.GetReport)
+	}
 
 	// LLM Chat (OpenAI compatible)
 	v1.POST("/chat/completions", s.h.ChatCompletions)

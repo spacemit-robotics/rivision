@@ -678,6 +678,25 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, http.ErrNotSupported
 }
 
+// Unwrap 让 http.ResponseController (及 httputil.ReverseProxy 的
+// 定时刷新逻辑) 能拿到底层 ResponseWriter.
+//
+// ★ 为什么必须有: ReverseProxy 在 FlushInterval > 0 时会通过
+// http.NewResponseController(rw).Flush() 主动刷缓冲. 若最外层被
+// statusRecorder 包住且不透明, 类型断言失败 ⇒ 刷新静默失效,
+// SSE 对话输出、fMP4 视频分片都会在 HTTP 缓冲里滞留,
+// 表现为对话延迟、首帧等待、播放卡顿.
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
+}
+
+// Flush 显式透传 (Unwrap 已足够, 这里保留以兼容直接类型断言的调用方).
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // roundTripperFunc 让 func 作为 http.RoundTripper
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 

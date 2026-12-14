@@ -467,17 +467,36 @@ web-copy: $(WEB_TS_FILES)
 	@touch $(WEB_STAMP)
 
 # web-copy-x86: x86 专用, 拷贝到 x86 分发包目录
-# 注: web 是纯静态资源 (HTML/JS/CSS), x86/riscv64 共用同一份构建产物
-web-copy-x86: $(WEB_TS_FILES)
-	@printf '$(BLUE)📦 拷贝 web → $(HUB_X86_PKG_NAME) (复用已构建 dist)$(NC)\n'
-	@if [ ! -d "$(WEB_OUT_DIR)" ] || [ -z "$$(ls -A $(WEB_OUT_DIR) 2>/dev/null)" ]; then \
-		echo "  $(YELLOW)⚠️  $(WEB_OUT_DIR) 为空, 先 make web-copy 构建 web$(NC)"; \
-	else \
-		mkdir -p $(WEB_X86_OUT_DIR); \
-		rm -rf $(WEB_X86_OUT_DIR)/* 2>/dev/null || true; \
-		cp -r $(WEB_OUT_DIR)/* $(WEB_X86_OUT_DIR)/; \
-		echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_X86_OUT_DIR) ($$(du -sh $(WEB_OUT_DIR) | cut -f1), $$(find $(WEB_OUT_DIR) -type f | wc -l) 个文件)"; \
-	fi
+#
+# ★ x86 分发包使用 rivision_app_web (管理端), 而不是 rivision_app_videochat.
+#
+#   原因: rivision_hub_x86 是较早的 Hub 实现, 只提供旧版
+#     POST /api/v1/agent/chat, /api/v1/agent/stream,
+#   没有 VideoChat 依赖的 POST /api/v1/chat, /api/v1/chat/cancel,
+#   GET /api/v1/sessions, GET /api/v1/agents 等接口.
+#   打包 VideoChat 会导致登录后发起对话、读取会话、加载 Agent 列表全部 404.
+#   rivision_app_web 的路径集合与 x86 后端一致, 因此这里单独构建它.
+#
+#   (另一种修复方向是给 x86 Hub 补齐整套 chat/session/agent API,
+#    但 x86 后端没有 chat engine / session manager / agent registry,
+#    移植代价远大于选择匹配的前端.)
+WEB_X86_SRC_DIR := $(SRC_DIR)/rivision_app_web
+web-copy-x86:
+	@printf '$(BLUE)📦 构建 web (x86 分发包) → $(HUB_X86_PKG_NAME) 使用 $(WEB_X86_SRC_DIR)$(NC)\n'
+	@if [ ! -d "$(WEB_X86_SRC_DIR)" ]; then \
+		echo "$(RED)❌ Web 目录不存在: $(WEB_X86_SRC_DIR)$(NC)"; exit 1; \
+	fi; \
+	if [ ! -d "$(WEB_X86_SRC_DIR)/node_modules" ]; then \
+		echo "  $(YELLOW)⚠️  node_modules 不存在，先安装依赖...$(NC)"; \
+		cd $(WEB_X86_SRC_DIR) && npm install --no-audit --no-fund --ignore-scripts; \
+	fi; \
+	cd $(WEB_X86_SRC_DIR) && npx vite build 2>&1 | tail -5 || { \
+		echo "  $(RED)❌ Web 构建失败$(NC)"; exit 1; \
+	}; \
+	mkdir -p $(WEB_X86_OUT_DIR); \
+	rm -rf $(WEB_X86_OUT_DIR)/* 2>/dev/null || true; \
+	cp -r $(WEB_X86_SRC_DIR)/dist/* $(WEB_X86_OUT_DIR)/; \
+	echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_X86_OUT_DIR) ($$(du -sh $(WEB_X86_OUT_DIR) | cut -f1), $$(find $(WEB_X86_OUT_DIR) -type f | wc -l) 个文件)"
 
 # ============================================================
 # Hub 打包 (顶级 + 独立)

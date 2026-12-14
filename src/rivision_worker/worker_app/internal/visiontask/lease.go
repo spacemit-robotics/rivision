@@ -87,40 +87,48 @@ func NewLeaseManager(client *Client, controllerID string, log zerolog.Logger) *L
 }
 
 // Acquire 获取租约
+//
+// ★ 锁纪律: 网络调用**不能**在持有 m.mu 时进行.
+//
+//	controlCall.Call 在重试路径上会调用 refreshLease → Renew/Acquire,
+//	而后者需要再次获取 m.mu. 若在这里持锁发起请求, 一旦服务端连续返回
+//	ControllerBusy/ControllerLeaseExpired, 当前 goroutine 就会永久阻塞
+//	在同一把非递归互斥锁上 (context 超时也无法解除锁等待),
+//	后续读取租约、写入任务全部受阻.
+//
+//	因此: 锁内只做快照, 锁外发起 RPC, 锁内提交结果.
 func (m *LeaseManager) Acquire(ctx context.Context, ttlMs int) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// 调用 controller.acquire
 	params := AcquireLeaseParams{
 		ControllerID:    m.controllerID,
 		ControllerEpoch: m.controllerEpoch,
 		LeaseTTLMs:      ttlMs,
 	}
+	m.mu.Unlock()
 
 	var result LeaseResult
-	err := m.client.controlCall().Call(ctx, "controller.acquire", nil, params, &result)
-	if err != nil {
+	if err := m.client.controlCall().Call(ctx, "controller.acquire", nil, params, &result); err != nil {
 		return fmt.Errorf("acquire lease: %w", err)
 	}
 
+	m.mu.Lock()
 	m.leaseToken = result.LeaseToken
 	m.expiresAt = time.UnixMilli(result.ExpiresAtUnixMs)
 	m.acquired = true
+	m.mu.Unlock()
 
 	// P0-2 修复: Acquire 成功时重置 failCount。
 	// 不重置的后果: vision-taskd 重启恢复后 (FullReconnect 调用 Acquire 成功)，
 	// failCount 仍保持上一次的累积值，下次网络抖动 1 次就触发 OnLeaseLost，
 	// 导致不必要的 FullReconnect 重连风暴。
-	// 注意: 先持 m.mu，再持 m.muLeaseLost，顺序固定，与 StartAutoRenew 中的
-	// 加锁顺序一致，无死锁风险。
+	// 注意: m.mu 已在上方释放, 再加 muLeaseLost, 锁顺序与 StartAutoRenew 一致.
 	m.muLeaseLost.Lock()
 	m.failCount = 0
 	m.muLeaseLost.Unlock()
 
 	m.log.Info().
-		Str("lease_token", m.leaseToken).
-		Time("expires_at", m.expiresAt).
+		Str("lease_token", result.LeaseToken).
+		Time("expires_at", time.UnixMilli(result.ExpiresAtUnixMs)).
 		Msg("lease acquired")
 
 	return nil
