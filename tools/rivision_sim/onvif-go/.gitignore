@@ -36,6 +36,9 @@ releases/
 /onvif-diagnostics
 /onvif-server
 /onvif-server-example
+# 构建产物：examples/onvif-server/onvif-server 由 go build 生成，不入库
+examples/**/onvif-server
+examples/**/onvif-diagnostics
 /generate-tests
 /onvif-cli
 /onvif-quick
