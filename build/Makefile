@@ -568,8 +568,9 @@ $(WORKER_QDRANT_BIN):
 	@echo "$(call banner-print,$(MAGENTA),🔍 Worker  :: qdrant     (prebuilt verify))"
 	@if [ ! -f "$(WORKER_QDRANT_BIN)" ]; then \
 		echo "  $(RED)❌ qdrant prebuilt 二进制不存在: $(WORKER_QDRANT_BIN)$(NC)"; \
-		echo "  请从 https://github.com/qdrant/qdrant/releases 下载 RISC-V64 二进制"; \
-		echo "  并放入 third_party/qdrant/bin/qdrant"; \
+		echo "  qdrant 官方未提供 riscv64 预编译包, 需在 RISC-V64 Linux 上自行编译"; \
+		echo "  编译说明: docs/qdrant-riscv64/BUILD_RISCV64.md"; \
+		echo "  或从归档服务器获取: ./scripts/setup-deps.sh --binaries"; \
 		exit 1; \
 	fi
 	@chmod +x $(WORKER_QDRANT_BIN)

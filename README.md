@@ -116,7 +116,7 @@ rivision/
 │   │   ├── config/           # worker_app.yaml
 │   │   ├── third_party/
 │   │   │   ├── go2rtc/      # 预编译 go2rtc（riscv64）
-│   │   │   └── qdrant/       # 预编译 qdrant（riscv64）
+│   │   │   └── qdrant/       # qdrant（riscv64，由 setup-deps.sh 下载）
 │   │   └── Makefile
 │   │
 │   └── rivision_app_web/     # Vue 3 SPA Web 管理界面
@@ -254,7 +254,9 @@ RRF Fusion（k=60）合并多路结果
 ### 目录约定
 
 - `src/rivision_hub/` 和 `src/rivision_hub_x86/` 基本结构相同，K3 使用 SpacemiT fork 的 llama.cpp，x86 使用标准 llama.cpp。
-- `third_party/` 下除 `mpp/`、`oatpp/`、`oatpp-websocket/`、`go2rtc/bin/`、`qdrant/bin/` 外均被 `.gitignore` 排除，由 `setup-deps.sh` 管理。
+- `third_party/` 下除 `mpp/`、`oatpp/`、`oatpp-websocket/` 外均被 `.gitignore` 排除，由 `setup-deps.sh` 管理。
+  - `qdrant/bin/` 需执行 `./scripts/setup-deps.sh --binaries` 获取（约 121 MB，超过 GitHub 单文件限制），编译说明见 `docs/qdrant-riscv64/`。
+  - `go2rtc/bin/` 已随仓库提供。
 - git submodule（`owl`、`gb28181-web`、`ZLMediaKit`）位于 `src/rivision_owl/` 下。
 
 ### 运行测试

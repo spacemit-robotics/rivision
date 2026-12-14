@@ -117,7 +117,7 @@ rivision/
 │   │   ├── config/           # worker_app.yaml
 │   │   ├── third_party/
 │   │   │   ├── go2rtc/      # Prebuilt go2rtc (riscv64)
-│   │   │   └── qdrant/       # Prebuilt qdrant (riscv64)
+│   │   │   └── qdrant/       # qdrant (riscv64, fetched by setup-deps.sh)
 │   │   └── Makefile
 │   │
 │   └── rivision_app_web/     # Vue 3 SPA web management interface
@@ -253,7 +253,7 @@ Video stream ──► vision-taskd (YOLO inference) ──► Alert rule matchi
 ### Directory Conventions
 
 - `src/rivision_hub/` and `src/rivision_hub_x86/` share the same structure; K3 uses the SpacemiT fork of llama.cpp while x86 uses standard llama.cpp.
-- `third_party/` is excluded by `.gitignore` except for `mpp/`, `oatpp/`, `oatpp-websocket/`, `go2rtc/bin/`, and `qdrant/bin/`, which are managed by `setup-deps.sh`.
+- `third_party/` is excluded by `.gitignore` except for `mpp/`, `oatpp/`, and `oatpp-websocket/`, which are managed by `setup-deps.sh`. `qdrant/bin/` is fetched via `./scripts/setup-deps.sh --binaries` (~121 MB, above GitHub file limit); see `docs/qdrant-riscv64/` for building it.
 - Git submodules (`owl`, `gb28181-web`, `ZLMediaKit`) reside under `src/rivision_owl/`.
 
 ### Running Tests

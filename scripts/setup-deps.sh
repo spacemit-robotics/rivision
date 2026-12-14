@@ -13,6 +13,8 @@ set -e
 
 # === 配置 ===
 BASE_URL="https://archive.spacemit.com/spacemit-ai/model_zoo"
+# 预编译二进制归档目录 (qdrant / go2rtc 等)
+BINARIES_URL="https://archive.spacemit.com/spacemit-ai/rivision/binaries"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # curl 公共参数: -k 跳过自签名证书验证, -L 跟随重定向, -f 失败时返回错误码
@@ -21,15 +23,17 @@ CURL_OPTS="-kLf --connect-timeout 15 --retry 3 --retry-delay 5"
 # 默认全部下载
 DO_MODELS=true
 DO_VIDEOS=true
+DO_BINARIES=true
 DRY_RUN=false
 
 for arg in "$@"; do
     case "$arg" in
-        --models)  DO_MODELS=true; DO_VIDEOS=false ;;
-        --videos)  DO_MODELS=false; DO_VIDEOS=true ;;
+        --models)   DO_MODELS=true; DO_VIDEOS=false; DO_BINARIES=false ;;
+        --videos)   DO_MODELS=false; DO_VIDEOS=true; DO_BINARIES=false ;;
+        --binaries) DO_MODELS=false; DO_VIDEOS=false; DO_BINARIES=true ;;
         --dry-run) DRY_RUN=true ;;
         --help|-h)
-            echo "用法: $0 [--models] [--videos] [--dry-run]"
+            echo "用法: $0 [--models] [--videos] [--binaries] [--dry-run]"
             echo ""
             echo "选项:"
             echo "  --models   仅下载模型文件"
@@ -166,6 +170,55 @@ if [ "$DO_VIDEOS" = true ]; then
         download_file "$BASE_URL/assets/video/rivision/rivision_owl/$f" \
             "$ROOT/src/rivision_owl/mp4path/$f"
     done
+
+    echo ""
+fi
+
+# ============================================================
+# 二进制依赖 (qdrant / go2rtc)
+# ============================================================
+# qdrant 官方不提供 riscv64 预编译包，需在 RISC-V64 Linux 上独立编译
+# （见 docs/qdrant-riscv64/）。编译产物约 121 MB，超过 GitHub 单文件
+# 100 MB 限制，因此不入 git，由本脚本从归档服务器下载并校验。
+if [ "$DO_BINARIES" = true ]; then
+    log "=== 下载二进制依赖 ==="
+
+    # download_verified <url> <dest> <sha256>
+    download_verified() {
+        local url="$1" dest="$2" want="$3"
+        local got
+
+        if [ -f "$dest" ]; then
+            got=$(sha256sum "$dest" | awk '{print $1}')
+            if [ "$got" = "$want" ]; then
+                log "  [skip] $(basename "$dest") (已存在且校验通过)"
+                return 0
+            fi
+            warn "  [stale] $(basename "$dest") 校验不符，重新下载"
+            rm -f "$dest"
+        fi
+
+        download_file "$url" "$dest" || return 1
+
+        if [ "$DRY_RUN" = true ]; then
+            return 0
+        fi
+
+        got=$(sha256sum "$dest" | awk '{print $1}')
+        if [ "$got" != "$want" ]; then
+            err "  [checksum] $(basename "$dest") 校验失败"
+            err "    期望: $want"
+            err "    实际: $got"
+            rm -f "$dest"
+            return 1
+        fi
+        log "  [ok] $(basename "$dest") sha256 校验通过"
+    }
+
+    download_verified \
+        "$BINARIES_URL/qdrant-riscv64" \
+        "$ROOT/src/rivision_worker/third_party/qdrant/bin/qdrant" \
+        "256b60c119890d41965b52c7b1b7c54f029cb0dbcb700047184755870fa1db2f"
 
     echo ""
 fi

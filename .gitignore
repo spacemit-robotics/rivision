@@ -55,6 +55,9 @@ src/rivision_worker/third_party/*
 !src/rivision_worker/third_party/oatpp/
 !src/rivision_worker/third_party/oatpp-websocket/
 # spacemit-ort, spacemit-llama.cpp 不上传 (内部测试用，部署使用系统版本)
+#
+# qdrant / go2rtc 二进制由 scripts/setup-deps.sh 从 archive.spacemit.com
+# 下载（qdrant 约 121 MB，超过 GitHub 单文件 100 MB 限制，不入 git）
 
 # === ZLMediaKit（K3 上从源码编译，submodule 管理）===
 # 注：以下子项目通过 git submodule 管理
