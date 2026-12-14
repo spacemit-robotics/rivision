@@ -730,7 +730,10 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	auth := v1.Group("/auth")
 	{
 		auth.POST("/login", s.authH.Login)
-		auth.POST("/refresh", s.authH.Refresh)
+		// ★ Refresh 依赖 subjectOf(c) 取当前用户, 因此必须经过认证中间件:
+		//   否则即使携带合法 Bearer 令牌, user_id 也不会被写入上下文,
+		//   刷新请求必定返回 401.
+		auth.POST("/refresh", s.authM.RequireAuth(), s.authH.Refresh)
 		auth.GET("/roles", s.authH.GetRoles)
 		auth.GET("/me", s.authM.RequireAuth(), s.authH.Me)
 		auth.POST("/logout", s.authM.RequireAuth(), s.authH.Logout)

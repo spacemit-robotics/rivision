@@ -187,19 +187,64 @@ func (h *SessionAPIHandler) GetSession(c *gin.Context) {
 		})
 		return
 	}
+	// P0: 会话归属校验, 防止跨用户读取.
+	if !canAccessSession(c, sess) {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": fmt.Sprintf("session %q not found", sessionID),
+		})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"session": sess,
 	})
 }
 
-// DeleteSession handles DELETE /api/v1/sessions/:id.
-func (h *SessionAPIHandler) DeleteSession(c *gin.Context) {
+// canAccessSession 判断当前请求者是否有权访问该会话.
+//
+// 规则与 canAccessTask 一致: 管理员可见全部; 其余仅可见 UserID 与自己
+// 相同的会话. 无归属的会话只对管理员可见.
+//
+// 返回 404 而非 403 的调用方可以避免泄漏 "该会话存在" 这一信息.
+func canAccessSession(c *gin.Context, s *chat.Session) bool {
+	if s == nil {
+		return false
+	}
+	if isAdmin(c) {
+		return true
+	}
+	owner := strings.TrimSpace(s.UserID)
+	if owner == "" {
+		return false
+	}
+	return owner == userIDOf(c)
+}
+
+// getOwnedSession 取会话并校验归属, 失败时已写好响应.
+func (h *SessionAPIHandler) getOwnedSession(c *gin.Context) (*chat.Session, string, bool) {
 	sessionID := c.Param("id")
 	if sessionID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "session id required"})
+		return nil, "", false
+	}
+	sess, ok := h.engine.GetSession(sessionID)
+	if !ok || !canAccessSession(c, sess) {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": fmt.Sprintf("session %q not found", sessionID),
+		})
+		return nil, "", false
+	}
+	return sess, sessionID, true
+}
+
+// DeleteSession handles DELETE /api/v1/sessions/:id.
+func (h *SessionAPIHandler) DeleteSession(c *gin.Context) {
+	sess, sessionID, ok := h.getOwnedSession(c)
+	if !ok {
 		return
 	}
+	// 归属已校验 (sess 非空), 再执行删除.
+	_ = sess
 
 	if ok := h.engine.DeleteSession(sessionID); !ok {
 		c.JSON(http.StatusNotFound, gin.H{
@@ -236,7 +281,7 @@ func (h *SessionAPIHandler) UpdateSession(c *gin.Context) {
 	}
 
 	sess, ok := h.engine.GetSession(sessionID)
-	if !ok {
+	if !ok || !canAccessSession(c, sess) {
 		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("session %q not found", sessionID)})
 		return
 	}
@@ -259,17 +304,8 @@ func (h *SessionAPIHandler) UpdateSession(c *gin.Context) {
 
 // GetSessionMessages handles GET /api/v1/sessions/:id/messages.
 func (h *SessionAPIHandler) GetSessionMessages(c *gin.Context) {
-	sessionID := c.Param("id")
-	if sessionID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "session id required"})
-		return
-	}
-
-	sess, ok := h.engine.GetSession(sessionID)
+	sess, sessionID, ok := h.getOwnedSession(c)
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": fmt.Sprintf("session %q not found", sessionID),
-		})
 		return
 	}
 
@@ -309,17 +345,8 @@ func (h *SessionAPIHandler) GetSessionMessages(c *gin.Context) {
 
 // GetSessionStats handles GET /api/v1/sessions/:id/stats.
 func (h *SessionAPIHandler) GetSessionStats(c *gin.Context) {
-	sessionID := c.Param("id")
-	if sessionID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "session id required"})
-		return
-	}
-
-	sess, ok := h.engine.GetSession(sessionID)
+	sess, _, ok := h.getOwnedSession(c)
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": fmt.Sprintf("session %q not found", sessionID),
-		})
 		return
 	}
 
@@ -372,17 +399,8 @@ type SessionStats struct {
 //
 // Clears all messages from the session but keeps the session itself.
 func (h *SessionAPIHandler) ClearSession(c *gin.Context) {
-	sessionID := c.Param("id")
-	if sessionID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "session id required"})
-		return
-	}
-
-	sess, ok := h.engine.GetSession(sessionID)
+	sess, sessionID, ok := h.getOwnedSession(c)
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": fmt.Sprintf("session %q not found", sessionID),
-		})
 		return
 	}
 

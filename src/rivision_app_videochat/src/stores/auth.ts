@@ -150,14 +150,18 @@ export const useAuthStore = defineStore('auth', () => {
   /**
    * Check if JWT is expired (client-side, for UX only).
    * 服务端会再次校验, 客户端只是减少无效请求.
+   *
+   * ★ 只按真实到期时间判断. 之前把 "剩余不足 30 分钟" 也判为过期, 而后端
+   *   演示登录签发的令牌有效期正好是 30 分钟, 于是登录后刷新页面就会被
+   *   清掉并跳回登录页; 普通令牌也会在最后 30 分钟被提前丢弃.
+   *   需要提前续期时应单独调用刷新流程, 而不是在这里判死.
    */
   function isTokenExpired(tokenStr: string): boolean {
     try {
       const payload = JSON.parse(atob(tokenStr.split('.')[1] || ''))
       const exp = payload?.exp
       if (typeof exp !== 'number') return true
-      const msRemaining = exp * 1000 - Date.now()
-      return msRemaining < 30 * 60 * 1000 // Less than 30 minutes remaining = expired
+      return exp * 1000 <= Date.now()
     } catch {
       return true
     }

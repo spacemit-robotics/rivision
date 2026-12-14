@@ -758,6 +758,11 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
         }
 
         // If not running, handle crash
+        //
+        // ★ 锁纪律: mgr->mu 是非递归互斥锁, 而 restartInternal() 内部会再次
+        //   加锁. 因此这里只在锁内做判断与快照, 释放锁后再执行重启, 最后
+        //   重新加锁更新共享状态. 否则监控线程会在首次崩溃时自死锁.
+        bool need_restart = false;
         {
             std::lock_guard<std::mutex> lock(mgr->mu);
             if (!mgr->running && mgr->server_pid == -1) {
@@ -782,14 +787,19 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
                     kill(getpid(), SIGTERM);
                     return;
                 }
+                need_restart = true;
+            }
+        }
 
-                if (restartInternal(mgr)) {
-                    LOG_INFO("llama-server recovered from crash");
-                    mgr->consecutive_crash_count = 0;
-                    mgr->last_crash_time = 0;
-                } else {
-                    LOG_ERROR("restart failed; will retry on next crash");
-                }
+        if (need_restart) {
+            // 此时不持有 mgr->mu, restartInternal 可以安全加锁.
+            if (restartInternal(mgr)) {
+                LOG_INFO("llama-server recovered from crash");
+                std::lock_guard<std::mutex> lock(mgr->mu);
+                mgr->consecutive_crash_count = 0;
+                mgr->last_crash_time = 0;
+            } else {
+                LOG_ERROR("restart failed; will retry on next crash");
             }
         }
     }

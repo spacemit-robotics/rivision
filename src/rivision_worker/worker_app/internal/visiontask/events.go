@@ -349,10 +349,24 @@ func (m *EventManager) eventLoop(ctx context.Context) {
 		}
 
 		// 接收消息
-		data, err := m.client.events.Receive(ctx)
+		//
+		// ★ 必须给 Receive 一个可取消的超时: 服务端可能停止发送应用层事件和
+		//   心跳但保持 TCP/WebSocket 连接, 此时 Receive 会一直阻塞, 循环再也
+		//   回不到上面的 idleTimer 分支, 45s 空闲检测形同虚设. 底层读取超时
+		//   是 10 分钟, 且 WebSocket pong 会不断延长它, 因此不能依赖底层.
+		recvCtx, recvCancel := context.WithTimeout(ctx, idleTimeout)
+		data, err := m.client.events.Receive(recvCtx)
+		timedOut := recvCtx.Err() == context.DeadlineExceeded
+		recvCancel()
 		if err != nil {
 			// ctx 或 stopCh cancel: 正常退出, 不触发重连
 			if ctx.Err() != nil {
+				return
+			}
+			if timedOut {
+				m.log.Warn().Dur("idle", idleTimeout).Msg("events channel idle beyond 45s; forcing reconnect")
+				m.client.events.Disconnect()
+				m.triggerDisconnect("events idle 45s")
 				return
 			}
 			m.log.Error().Err(err).Msg("receive error")
