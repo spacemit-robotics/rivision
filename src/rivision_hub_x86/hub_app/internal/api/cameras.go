@@ -14,8 +14,10 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -883,7 +885,9 @@ func (h *CameraHandlers) GetStream(c *gin.Context) {
 	if cam.NodeID != "" && h.registry != nil {
 		if w, err := h.registry.GetWorker(cam.NodeID); err == nil && w != nil {
 			proxyBase := h.hubExternalBase(c)
-			composeStreamURLs(&info, w, id, sourceURL, proxyBase)
+			// 播放令牌绑定 (worker IP, 流 ID, 短期有效期), 由 hub_proxy 校验.
+			playToken := h.signPlaybackToken(w.IP, id)
+			composeStreamURLs(&info, w, id, sourceURL, proxyBase, playToken)
 		}
 	}
 
@@ -907,6 +911,34 @@ func ipToProxyPath(ip string) string {
 	return strings.ReplaceAll(ip, ".", "_")
 }
 
+// signPlaybackToken 签发 /go2rtc 播放令牌.
+//
+// 格式: g2r1.<worker_ip>.<stream_id>.<exp>.<sig>
+//   sig = base64url(HMAC-SHA256(secret, "g2r1.<ip>.<stream>.<exp>"))
+//
+// hub_proxy 用同一密钥校验, 因此令牌只能在指定 worker 上播放指定流,
+// 且短期过期 (见 playbackTokenTTL).
+func (h *CameraHandlers) signPlaybackToken(workerIP, streamID string) string {
+	if h.cfg == nil {
+		return ""
+	}
+	secret := h.cfg.Auth.JWTSecret
+	if secret == "" {
+		return ""
+	}
+	exp := time.Now().Add(playbackTokenTTL).Unix()
+	payload := fmt.Sprintf("g2r1.%s.%s.%d", workerIP, streamID, exp)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(payload))
+	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// playbackTokenTTL 是播放令牌有效期.
+//
+// 不设太长: 令牌随 URL 出现在浏览器/日志中, 短期可限制泄漏影响;
+// 也不设太短: 播放页打开后 WebSocket 需要能持续握手.
+const playbackTokenTTL = 12 * time.Hour
+
 // composeStreamURLs 拼装浏览器可访问的视频流 URL.
 //
 // 所有流量通过 Hub nginx 代理:
@@ -920,20 +952,26 @@ func ipToProxyPath(ip string) string {
 // go2rtc API 路径:
 //   - WS:    /api/ws  (mse/ws 播放器连接)
 //   - HTTP:  /api/stream.mp4, /api/stream.flv, /api/stream.m3u8, /api/stream.mjpeg
-func composeStreamURLs(info *StreamInfo, w *worker.Worker, cameraID, sourceURL string, proxyBase string) {
+func composeStreamURLs(info *StreamInfo, w *worker.Worker, cameraID, sourceURL string, proxyBase string, playToken string) {
 	// FIX (2026-08-20): go2rtc stream key 直接使用 cameraID，不加 "stream-" 前缀。
 	// worker_app HandleReceive 中 StreamID = cameraID (req.CameraID)，
 	// 与 go2rtc 中注册的 stream key 一致。
 	streamID := cameraID
 	encoded := url.QueryEscape(streamID)
 	proxyHost := ipToProxyPath(w.IP) // 10.5.90.180 -> 10_5_90_180
+	// ★ 播放令牌: hub_proxy 会校验签名/有效期/worker IP/流 ID,
+	//   不再允许客户端自选上游地址 (SSRF) 或访问 go2rtc 管理接口.
+	tokenQuery := ""
+	if playToken != "" {
+		tokenQuery = "&token=" + url.QueryEscape(playToken)
+	}
 
 	streams := &StreamVariants{}
-	streams.WS = fmt.Sprintf("%s/go2rtc/%s/ws?src=%s", proxyBase, proxyHost, encoded)
-	streams.MP4 = fmt.Sprintf("%s/go2rtc/%s/api/stream.mp4?src=%s", proxyBase, proxyHost, encoded)
-	streams.FLV = fmt.Sprintf("%s/go2rtc/%s/api/stream.flv?src=%s", proxyBase, proxyHost, encoded)
-	streams.M3U8 = fmt.Sprintf("%s/go2rtc/%s/api/stream.m3u8?src=%s", proxyBase, proxyHost, encoded)
-	streams.MJPEG = fmt.Sprintf("%s/go2rtc/%s/api/stream.mjpeg?src=%s", proxyBase, proxyHost, encoded)
+	streams.WS = fmt.Sprintf("%s/go2rtc/%s/ws?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.MP4 = fmt.Sprintf("%s/go2rtc/%s/api/stream.mp4?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.FLV = fmt.Sprintf("%s/go2rtc/%s/api/stream.flv?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.M3U8 = fmt.Sprintf("%s/go2rtc/%s/api/stream.m3u8?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.MJPEG = fmt.Sprintf("%s/go2rtc/%s/api/stream.mjpeg?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
 	info.Streams = streams
 
 	// 顶层首选字段 (前端 VideoCard.vue / LiveView.vue 解析顺序)

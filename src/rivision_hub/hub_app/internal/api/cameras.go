@@ -1732,7 +1732,10 @@ func (h *CameraHandlers) Delete(c *gin.Context) {
 		// 用独立 ctx (与 HTTP request 解耦) 确保 DELETE 请求返回时 worker 通知仍可完成.
 		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer notifyCancel()
+
+		var workerErr error
 		if err := h.registry.SendStreamReleaseRequest(notifyCtx, cam.NodeID, streamID); err != nil {
+			workerErr = err
 			// P0-2: 不再静默 _ 丢弃. 记录 error 以便运维定位 worker 端僵尸流.
 			// Hub 端 camera DB 已删, 仍返回 200 给前端 (camera 业务已关闭),
 			// 但前端可从 response body 中的 warning 字段看到 "worker 流未释放".
@@ -1742,22 +1745,30 @@ func (h *CameraHandlers) Delete(c *gin.Context) {
 				"stream_id", streamID,
 				"error", err.Error(),
 				"remediation", "manual DELETE /api/v1/streams/"+streamID+" on worker "+cam.NodeID)
-			c.JSON(http.StatusOK, gin.H{
-				"success":        true,
-				"warning":        "camera deleted, but worker stream release failed: " + err.Error(),
-				"remediation":    "DELETE /api/v1/streams/" + streamID + " on worker " + cam.NodeID,
-				"worker_node_id": cam.NodeID,
-				"stream_id":      streamID,
-			})
-			return
 		}
+
 		// 同步释放 registry 的 StreamAssignment, 避免后续 /streams/list 返回已删除的流.
-		// 失败仅 log warn, 不阻断响应 (camera 业务已删除).
+		//
+		// ★ 无论 worker 停流是否成功都要执行:
+		//   摄像头记录已从 DB 删除, Hub 侧这份分配必然失效.
+		//   修复前该步骤在 worker 失败时被跳过 ⇒ /streams/list 继续返回
+		//   指向已删除摄像头的分配. 失败仅 log warn, 不阻断响应.
 		if releaseErr := h.registry.ReleaseStream(streamID); releaseErr != nil {
 			slog.Default().Warn("DeleteCamera: ReleaseStream from registry failed",
 				"camera_id", id,
 				"stream_id", streamID,
 				"error", releaseErr.Error())
+		}
+
+		if workerErr != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success":        true,
+				"warning":        "camera deleted, but worker stream release failed: " + workerErr.Error(),
+				"remediation":    "DELETE /api/v1/streams/" + streamID + " on worker " + cam.NodeID,
+				"worker_node_id": cam.NodeID,
+				"stream_id":      streamID,
+			})
+			return
 		}
 	}
 

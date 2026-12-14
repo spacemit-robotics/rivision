@@ -568,20 +568,24 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	}
 
 	// Cameras (SQLite backed)
+	//
+	// ★ 读操作要求登录, 写操作 (增删改/测试) 要求管理权限:
+	//   删除摄像头会同时中断 Worker 侧监控流, 未授权调用者不应能触发.
 	cameras := v1.Group("/cameras")
 	{
-		cameras.GET("", s.camH.List)
-		cameras.POST("", s.camH.Create)
-		cameras.GET("/:id", s.camH.Get)
-		cameras.PUT("/:id", s.camH.Update)
-		cameras.DELETE("/:id", s.camH.Delete)
-		cameras.GET("/:id/stream", s.camH.GetStream)
-		cameras.POST("/:id/test", s.camH.Test)
-		cameras.GET("/:id/snapshot", s.camH.GetSnapshot)
-		cameras.PATCH("/:id/config", s.camH.UpdateConfig)
-		cameras.POST("/test-connection", s.camH.TestConnection)
+		cameras.GET("", s.authM.RequireAuth(), s.camH.List)
+		cameras.GET("/:id", s.authM.RequireAuth(), s.camH.Get)
+		cameras.GET("/:id/stream", s.authM.RequireAuth(), s.camH.GetStream)
+		cameras.GET("/:id/snapshot", s.authM.RequireAuth(), s.camH.GetSnapshot)
+
+		cameras.POST("", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.Create)
+		cameras.PUT("/:id", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.Update)
+		cameras.DELETE("/:id", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.Delete)
+		cameras.PATCH("/:id/config", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.UpdateConfig)
+		cameras.POST("/:id/test", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.Test)
+		cameras.POST("/test-connection", s.authM.RequireAuth(), s.authM.RequireRole("admin"), s.camH.TestConnection)
 	}
-	v1.GET("/camera-groups", s.camH.ListGroups)
+	v1.GET("/camera-groups", s.authM.RequireAuth(), s.camH.ListGroups)
 
 	// Status
 	v1.POST("/status/report", s.h.StatusReport)

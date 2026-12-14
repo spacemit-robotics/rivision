@@ -188,10 +188,12 @@ make hub_x64             # Only executable on x86_64; builds x86 Hub
 
 ```bash
 # K3 target, IP 192.168.1.100
-scp dist/rivision-hub-*.tar.gz root@192.168.1.100:/opt/rivision/
+# the package is the directory dist/rivision-hub/ (not a tarball)
+ssh root@192.168.1.100 "mkdir -p /opt/rivision"
+scp -r dist/rivision-hub root@192.168.1.100:/opt/rivision/
 ssh root@192.168.1.100
-cd /opt/rivision
-./install-hub.sh
+cd /opt/rivision/rivision-hub
+sudo ./install.sh                   # the entry script inside the package is install.sh
 ```
 
 **Worker:**
@@ -199,10 +201,12 @@ cd /opt/rivision
 ```bash
 # vision-taskd must be installed first (K3 platform DEB package)
 apt install ./vision-taskd*.deb
-scp dist/rivision-worker-*.tar.gz root@192.168.1.101:/opt/rivision/
+# the package is the directory dist/rivision-worker/
+ssh root@192.168.1.101 "mkdir -p /opt/rivision"
+scp -r dist/rivision-worker root@192.168.1.101:/opt/rivision/
 ssh root@192.168.1.101
-cd /opt/rivision
-./install-worker.sh
+cd /opt/rivision/rivision-worker
+sudo ./install.sh                   # the entry script inside the package is install.sh
 ```
 
 ---

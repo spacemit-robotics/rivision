@@ -174,9 +174,15 @@ static bool checkHealthHttp(const char* endpoint) {
     return (res == CURLE_OK && http_code == 200);
 }
 
-static bool waitForHealthy(const char* endpoint, LMGS32 timeout_ms) {
+// waitForHealthy 轮询健康检查, 直到就绪/超时.
+//
+// ★ cancel 非空时每次轮询都检查一次: 关停期间不应继续等待
+//   (最长 startup_timeout_ms, 默认数分钟), 否则 Stop 无法及时回收线程.
+static bool waitForHealthy(const char* endpoint, LMGS32 timeout_ms,
+    const std::function<bool()>* cancel = nullptr) {
     LMGS32 waited = 0;
     while (waited < timeout_ms) {
+        if (cancel && (*cancel)()) return false;
         if (checkHealthHttp(endpoint)) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         waited += 500;
@@ -535,10 +541,15 @@ LlamaServerManager* LlamaServerManager_Create() {
 void LlamaServerManager_Destroy(LlamaServerManager* mgr) {
     if (!mgr) return;
 
+    // ★ 顺序很重要: 先 Stop (join 监控线程), 再关 pipe, 最后释放 mgr.
+    //
+    //   修复前先关 pipe 再 Stop, 且监控线程是 detach 的:
+    //   线程可能在 Destroy 返回后继续访问已释放的 mgr.
+    LlamaServerManager_Stop(mgr);
+
     if (g_sigchld_pipe[0] >= 0) { close(g_sigchld_pipe[0]); g_sigchld_pipe[0] = -1; }
     if (g_sigchld_pipe[1] >= 0) { close(g_sigchld_pipe[1]); g_sigchld_pipe[1] = -1; }
 
-    LlamaServerManager_Stop(mgr);
     curl_global_cleanup();
 
     LOG_INFO("LlamaServerManager destroyed");
@@ -656,6 +667,12 @@ static bool restartInternal(LlamaServerManager* mgr) {
         return false;
     }
 
+    // 关停期间不再重启: 否则会 spawn 新子进程并长时间等待健康检查.
+    {
+        std::lock_guard<std::mutex> lock(mgr->mu);
+        if (mgr->should_stop) return false;
+    }
+
     pid_t pid = spawnChild(mgr, cfg, binary);
     if (pid < 0) return false;
 
@@ -672,7 +689,15 @@ static bool restartInternal(LlamaServerManager* mgr) {
                         ? cfg->startup_timeout_ms
                         : DEFAULT_STARTUP_TIMEOUT_MS;
 
-    if (waitForHealthy(mgr->endpoint, timeout_ms)) {
+    // ★ 健康检查必须可取消: Stop() 可能恰好在这段时间执行,
+    //   若继续等到超时, 监控线程会长时间存活, Destroy() 便可能
+    //   在线程仍访问 mgr 时释放它 (use-after-free).
+    std::function<bool()> cancelCheck = [mgr]() {
+        std::lock_guard<std::mutex> lock(mgr->mu);
+        return mgr->should_stop;
+    };
+
+    if (waitForHealthy(mgr->endpoint, timeout_ms, &cancelCheck)) {
         std::lock_guard<std::mutex> lock(mgr->mu);
         mgr->running = true;
         mgr->start_time_ms = getCurrentTimeMs();
@@ -714,6 +739,7 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
         int n = select(pipe_fd + 1, &rfds, nullptr, nullptr, &tv);
         if (n < 0) {
             if (errno == EINTR) continue;
+            // EBADF 等: 通常是 Destroy() 已关闭 pipe, 线程应立即退出.
             break;
         }
 
@@ -848,10 +874,12 @@ LMGS32 LlamaServerManager_Start(LlamaServerManager* mgr, const LlamaMgrConfig* c
     mgr->start_time_ms = getCurrentTimeMs();
 
     // Start monitor thread
+    //
+    // ★ 不 detach: 线程持有裸 mgr 指针, 必须由 Stop()/Destroy() join
+    //   之后才能释放管理器 (见 LlamaServerManager_Destroy).
     if (!mgr->monitor_thread_started) {
         mgr->monitor_thread = std::thread(monitorThreadFunc, mgr);
         mgr->monitor_thread_started = true;
-        mgr->monitor_thread.detach();
         LOG_INFO("crash-restart monitor started "
                 "(max_attempts=%d, window=%ds)",
                 cfg->max_restart_attempts > 0
@@ -896,6 +924,20 @@ void LlamaServerManager_Stop(LlamaServerManager* mgr) {
     mgr->running = false;
     mgr->should_stop = true;
     lock.unlock();
+
+    // ★ 唤醒监控线程并等待其退出.
+    //
+    //   线程可能在 select() 中 (最多 1s), 也可能正在可重启等待或健康检查;
+    //   写一个字节让它立刻醒来, 再 join 保证线程不再访问 mgr.
+    if (g_sigchld_pipe[1] >= 0) {
+        char c = 'S';
+        (void)!write(g_sigchld_pipe[1], &c, 1);
+    }
+    if (mgr->monitor_thread_started && mgr->monitor_thread.joinable()) {
+        mgr->monitor_thread.join();
+        mgr->monitor_thread_started = false;
+        LOG_INFO("monitor thread joined");
+    }
 
     if (mgr->status_callback)
         mgr->status_callback(FALSE, "llama-server stopped");

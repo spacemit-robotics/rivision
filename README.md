@@ -189,10 +189,12 @@ make hub_x64             # 仅 x86_64 可执行，构建 x86 Hub
 
 ```bash
 # K3 目标机，IP 为 192.168.1.100
-scp dist/rivision-hub-*.tar.gz root@192.168.1.100:/opt/rivision/
+# 分发包是目录 dist/rivision-hub/（不是压缩包）
+ssh root@192.168.1.100 "mkdir -p /opt/rivision"
+scp -r dist/rivision-hub root@192.168.1.100:/opt/rivision/
 ssh root@192.168.1.100
-cd /opt/rivision
-./install-hub.sh
+cd /opt/rivision/rivision-hub
+sudo ./install.sh                     # 包内入口脚本名为 install.sh
 ```
 
 **Worker：**
@@ -200,10 +202,12 @@ cd /opt/rivision
 ```bash
 # 需预先安装 vision-taskd（K3 平台 DEB 包）
 apt install ./vision-taskd*.deb
-scp dist/rivision-worker-*.tar.gz root@192.168.1.101:/opt/rivision/
+# 分发包是目录 dist/rivision-worker/
+ssh root@192.168.1.101 "mkdir -p /opt/rivision"
+scp -r dist/rivision-worker root@192.168.1.101:/opt/rivision/
 ssh root@192.168.1.101
-cd /opt/rivision
-./install-worker.sh
+cd /opt/rivision/rivision-worker
+sudo ./install.sh                     # 包内入口脚本名为 install.sh
 ```
 
 ---
