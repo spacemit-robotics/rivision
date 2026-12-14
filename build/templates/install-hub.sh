@@ -538,12 +538,11 @@ if ! $SKIP_SERVICE && command -v systemctl >/dev/null 2>&1; then
         echo -e "  ${DRY_RUN_MARK}⚡  systemd 服务 (hub-ai + hub-app) → 将注册"
     else
         # 停止旧服务 (从 v2 兼容)
-        for old_svc in rivision-hub.service; do
-            if [ -f "/etc/systemd/system/$old_svc" ]; then
-                sudo_if systemctl stop "$old_svc" 2>/dev/null || true
-                sudo_if rm -f "/etc/systemd/system/$old_svc"
-            fi
-        done
+        old_svc="rivision-hub.service"
+        if [ -f "/etc/systemd/system/$old_svc" ]; then
+            sudo_if systemctl stop "$old_svc" 2>/dev/null || true
+            sudo_if rm -f "/etc/systemd/system/$old_svc"
+        fi
     fi
 
     # 循环生成两个 service (与 install-worker.sh sed 模式完全对称)

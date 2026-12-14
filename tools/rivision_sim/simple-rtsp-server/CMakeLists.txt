@@ -4,11 +4,11 @@ project (RTSPSERVER)
 option(RTSP_FILE_SERVER "Enable RTSP file server support" OFF)
 option(DEVICE_LIVE "Enable device live support" OFF)
 
-include_directories(./src ./src/rtp ./src/io_event ./3rdparty)
+include_directories(./src ./src/rtp ./src/io_event ./third_party)
 aux_source_directory(./src SRC)
 aux_source_directory(./src/rtp RTP)
 aux_source_directory(./src/io_event IO_EVENT)
-aux_source_directory(./3rdparty 3RD)
+aux_source_directory(./third_party 3RD)
 
 if(RTSP_FILE_SERVER)
     message(STATUS "RTSP_FILE_SERVER OK")

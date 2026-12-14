@@ -66,13 +66,13 @@ for platform in "${PLATFORMS[@]}"; do
     
     # Check if any binary exists for this platform
     if [ "$OS" = "windows" ]; then
-        FILES=(*-${OS}-${ARCH}.exe)
+        mapfile -t FILES < <(compgen -G "*-${OS}-${ARCH}.exe" || true)
     else
-        FILES=(*-${OS}-${ARCH})
+        mapfile -t FILES < <(compgen -G "*-${OS}-${ARCH}" || true)
     fi
-    
+
     # Skip if no files found
-    if [ "${FILES[0]}" = "*-${OS}-${ARCH}" ] || [ "${FILES[0]}" = "*-${OS}-${ARCH}.exe" ]; then
+    if [ "${#FILES[@]}" -eq 0 ]; then
         continue
     fi
     
@@ -80,10 +80,10 @@ for platform in "${PLATFORMS[@]}"; do
     
     if [ "$OS" = "windows" ]; then
         # ZIP for Windows
-        zip -q "../releases/${ARCHIVE_NAME}.zip" *-${OS}-${ARCH}.exe ../README.md ../LICENSE
+        zip -q "../releases/${ARCHIVE_NAME}.zip" ./*-${OS}-${ARCH}.exe ../README.md ../LICENSE
     else
         # tar.gz for Unix-like
-        tar czf "../releases/${ARCHIVE_NAME}.tar.gz" *-${OS}-${ARCH} -C .. README.md LICENSE
+        tar czf "../releases/${ARCHIVE_NAME}.tar.gz" ./*-${OS}-${ARCH} -C .. README.md LICENSE
     fi
 done
 
@@ -93,9 +93,9 @@ echo ""
 echo "Generating checksums..."
 cd releases
 if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum * > checksums.txt
+    sha256sum -- * > checksums.txt
 else
-    shasum -a 256 * > checksums.txt
+    shasum -a 256 -- * > checksums.txt
 fi
 cd ..
 

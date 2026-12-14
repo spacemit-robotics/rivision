@@ -76,9 +76,9 @@ if [ -d "$INSTALL_DIR" ]; then
     if $KEEP_DATA; then
         echo ""
         echo -e "${YELLOW}保留数据目录 (--keep-data)${NC}"
-        [ -d "$INSTALL_DIR/bin" ]     && rm -rf "$INSTALL_DIR/bin"      && echo "  ✅ 已删除: bin/"
-        [ -d "$INSTALL_DIR/services" ] && rm -rf "$INSTALL_DIR/services"  && echo "  ✅ 已删除: services/"
-        [ -d "$INSTALL_DIR" ] && [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ] && rmdir "$INSTALL_DIR" 2>/dev/null && echo "  ✅ 已删除: $INSTALL_DIR"
+        [ -d "$INSTALL_DIR/bin" ]     && rm -rf "${INSTALL_DIR:?}/bin"      && echo "  ✅ 已删除: bin/"
+        [ -d "$INSTALL_DIR/services" ] && rm -rf "${INSTALL_DIR:?}/services"  && echo "  ✅ 已删除: services/"
+        [ -d "$INSTALL_DIR" ] && [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ] && rmdir "${INSTALL_DIR:?}" 2>/dev/null && echo "  ✅ 已删除: $INSTALL_DIR"
     else
         echo ""
         echo "删除安装目录..."

@@ -128,7 +128,9 @@ static void do_log(LlamaMgrLogLevel level, const char* fmt, ...) {
  *============================================================================*/
 
 static LMGS64 getCurrentTimeMs() {
-    using namespace std::chrono;
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    using std::chrono::system_clock;
     return (LMGS64)duration_cast<milliseconds>(
         system_clock::now().time_since_epoch()).count();
 }

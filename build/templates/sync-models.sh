@@ -40,7 +40,11 @@ dir_hash() {
 }
 
 # 列出所有子目录（排除 vlm）
-SUBDIRS=$(ls -d "$SRC_DIR"/*/ 2>/dev/null | grep -v '/vlm/$' | grep -v '/vlm"$' | while IFS= read -r d; do
+SUBDIRS=$(for d in "$SRC_DIR"/*/; do
+    [ -d "$d" ] || continue
+    case "$d" in
+        */vlm/) continue ;;
+    esac
     basename "$d"
 done)
 

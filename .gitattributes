@@ -1,0 +1,9 @@
+# Git LFS 跟踪规则
+#
+# qdrant 官方未提供 riscv64 预编译二进制, 需在 K3 上独立编译后放入
+# src/rivision_worker/third_party/qdrant/bin/qdrant。该文件约 121 MB,
+# 超过 GitHub 单文件 100 MB 限制, 因此通过 LFS 托管。
+#
+# 使用前请先安装 git-lfs: https://git-lfs.com
+# 克隆后执行: git lfs pull
+src/rivision_worker/third_party/qdrant/bin/qdrant filter=lfs diff=lfs merge=lfs -text
