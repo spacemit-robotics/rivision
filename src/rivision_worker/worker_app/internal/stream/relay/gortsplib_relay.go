@@ -196,6 +196,8 @@ type GortsplibRelay struct {
 
 	stopCh chan struct{}
 	doneCh chan struct{}
+	// supervising 表示 supervise() 协程已启动; 只有它运行过 doneCh 才会关闭.
+	supervising atomic.Bool
 
 	log zerolog.Logger
 
@@ -442,6 +444,7 @@ func (r *GortsplibRelay) Start(ctx context.Context) error {
 	}
 
 	r.running.Store(true)
+	r.supervising.Store(true)
 	go r.supervise()
 	return nil
 }
@@ -613,17 +616,36 @@ func (r *GortsplibRelay) supervise() {
 			r.log.Error().Err(err).Msg("relay: rebuild go2rtc command failed")
 			continue
 		}
+		// ★ 检查 stopCh 与登记新进程必须在同一把锁内完成, 且 Start 也在锁内:
+		//   Stop() 是先拿锁再关闭 stopCh / 向 r.cmd 发信号. 若在这里放锁之后再
+		//   Start, Stop 可能刚好插在中间 (看到的是未启动的 cmd, 发信号无效),
+		//   于是 Worker 已经关闭却仍被拉起一个新的 go2rtc.
 		r.mu.Lock()
-		r.cmd = newCmd
-		r.mu.Unlock()
+		select {
+		case <-r.stopCh:
+			r.mu.Unlock()
+			return
+		default:
+		}
 		if err := newCmd.Start(); err != nil {
+			r.mu.Unlock()
 			r.log.Error().Err(err).Msg("relay: restart go2rtc failed")
 			continue
 		}
+		r.cmd = newCmd
+		r.mu.Unlock()
 		if err := r.waitReady(context.Background()); err != nil {
 			r.log.Error().Err(err).Msg("relay: restarted go2rtc not ready")
 			_ = newCmd.Process.Kill()
 			continue
+		}
+		// Stop() 可能在 waitReady 期间发生: 此时 process 已被 Signal, 不应再把
+		// running 置回 true, 也不应触发 reconcile 回调.
+		select {
+		case <-r.stopCh:
+			_ = newCmd.Process.Kill()
+			return
+		default:
 		}
 		r.running.Store(true)
 		r.log.Info().Dur("backoff", backoff).Msg("go2rtc restarted")
@@ -648,26 +670,34 @@ func (r *GortsplibRelay) supervise() {
 // Stop terminates the subprocess and waits for it to exit.  Idempotent.
 func (r *GortsplibRelay) Stop(ctx context.Context) error {
 	r.mu.Lock()
-	if !r.running.Load() {
-		r.mu.Unlock()
-		return nil
-	}
 	cmd := r.cmd
-	close(r.stopCh)
+	// ★ 不能只看 running: go2rtc 异常退出后 supervise() 会先把 running 置 false
+	//   再进入重启退避, 此时若直接返回, stopCh 永远不会关闭, 监督协程会在
+	//   Worker 关闭期间把 go2rtc 重新拉起来, 临时配置也不会被清理.
+	//   因此改为"是否已停止"由 stopCh 是否已关闭判断, 并始终等待 doneCh.
+	select {
+	case <-r.stopCh:
+		// 已经停过, 只需等待监督协程退出.
+	default:
+		close(r.stopCh)
+	}
 	r.mu.Unlock()
 
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
-	select {
-	case <-r.doneCh:
-	case <-ctx.Done():
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-	case <-time.After(5 * time.Second):
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
+	// 监督协程没启动过 (Start 未成功) 时 doneCh 永远不会关闭, 不能等.
+	if r.supervising.Load() {
+		select {
+		case <-r.doneCh:
+		case <-ctx.Done():
+			if cmd != nil && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		case <-time.After(5 * time.Second):
+			if cmd != nil && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
 		}
 	}
 	r.running.Store(false)

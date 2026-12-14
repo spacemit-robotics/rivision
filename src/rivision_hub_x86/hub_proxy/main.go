@@ -17,10 +17,7 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"flag"
 	"fmt"
 	"io"
@@ -47,14 +44,10 @@ var (
 	hubWSURLStr  = flag.String("hub-ws", "ws://127.0.0.1:9280", "hub_app WebSocket base URL")
 	webRoot      = flag.String("web", "/opt/rivision/rivision-hub/web", "Static web root (SPA fallback to index.html); empty to disable")
 	logStdout    = flag.Bool("log", true, "Log to stdout")
-	// jwtSecret 与 hub_app 共用同一密钥 (HS256), 用于校验 /go2rtc 的播放令牌.
-	jwtSecret = flag.String("jwt-secret", os.Getenv("RIVISION_HUB_JWT_SECRET"),
-		"HS256 secret shared with hub_app (defaults to RIVISION_HUB_JWT_SECRET)")
-	jwtSecretFile = flag.String("jwt-secret-file", "./data/jwt_secret",
-		"File holding the HS256 secret when -jwt-secret is empty")
 	// go2rtcRequireAuth=false 仅用于兼容旧部署, 默认必须鉴权.
+	// 令牌校验由 hub_app 的 /api/v1/internal/go2rtc-auth 完成 (与 nginx 同一实现).
 	go2rtcRequireAuth = flag.Bool("go2rtc-auth", true,
-		"Require a signed playback token on /go2rtc/ (disable only for trusted networks)")
+		"Require hub_app authorization on /go2rtc/ (disable only for trusted networks)")
 )
 
 // =============================================================================
@@ -528,36 +521,21 @@ func (g *go2rtcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // =============================================================================
 // /go2rtc 访问控制
 // =============================================================================
-
-// go2rtcPlayTokenPrefix 是播放令牌 payload 的前缀, 防止其它签名的字符串被复用.
-const go2rtcPlayTokenPrefix = "g2r1"
-
-// go2rtcSecret 返回用于校验播放令牌的 HS256 密钥.
 //
-// 与 hub_app 使用同一份密钥 (环境变量或 data/jwt_secret).
-func go2rtcSecret() []byte {
-	if *jwtSecret != "" {
-		return []byte(*jwtSecret)
-	}
-	if b, err := os.ReadFile(*jwtSecretFile); err == nil {
-		if s := strings.TrimSpace(string(b)); s != "" {
-			return []byte(s)
-		}
-	}
-	return nil
-}
-
-// signGo2rtcPayload 计算 payload 的 HMAC-SHA256 (base64url, 无填充).
-func signGo2rtcPayload(payload string, secret []byte) string {
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
+// 令牌格式与校验只实现一次, 在 hub_app 的 /api/v1/internal/go2rtc-auth
+// (与 nginx 的 auth_request 调用的是同一个端点):
+//
+//	令牌 g2r1.<worker_ip>.<stream_id>.<exp>.<sig>,
+//	sig = base64url(HMAC-SHA256(secret, "g2r1.<ip>.<stream>.<exp>"))
+//
+// 这里只做转发, 不自己解析令牌: 两套实现很容易在细节上分叉
+// (例如路径白名单、IP 绑定、过期判断), 分叉后哪一套"更宽松"就成了漏洞.
 
 // allowedGo2rtcPath 判断该路径是否属于"仅播放"白名单.
 //
 // go2rtc 的管理接口 (/api/config, /api/streams, /api/restart ...) 一律拒绝:
 // 这些接口可以增删流、改配置, 不应通过 Hub 代理对外开放.
+// (hub_app 侧有同样的判断; 这里先挡一层, 避免无谓地把请求送去鉴权.)
 func allowedGo2rtcPath(p string) bool {
 	switch p {
 	case "api/ws", "api/stream.mp4", "api/stream.flv",
@@ -567,10 +545,7 @@ func allowedGo2rtcPath(p string) bool {
 	return false
 }
 
-// authorizeGo2rtc 校验播放令牌并确认上游 IP 与令牌一致.
-//
-// 令牌格式: <token> 查询参数, 内容 "g2r1.<worker_ip>.<stream_id>.<exp>.<sig>",
-// 其中 sig = base64url(HMAC-SHA256(secret, "g2r1.<worker_ip>.<stream_id>.<exp>")).
+// authorizeGo2rtc 向 hub_app 的鉴权端点确认该请求是否放行.
 func authorizeGo2rtc(r *http.Request, targetIP, g2path string) error {
 	if !*go2rtcRequireAuth {
 		return nil
@@ -582,61 +557,32 @@ func authorizeGo2rtc(r *http.Request, targetIP, g2path string) error {
 		return fmt.Errorf("path %q not in playback whitelist", g2path)
 	}
 
-	token := r.URL.Query().Get("token")
-	if token == "" {
-		return fmt.Errorf("missing token")
-	}
-	// ★ 从右往左解析: worker IP 本身含 ".", 不能简单按 "." 全切.
-	//   格式 <prefix>.<ip>.<stream>.<exp>.<sig> ⇒ 末尾四段固定, 其余是 IP.
-	dot := strings.LastIndex(token, ".")
-	if dot < 0 {
-		return fmt.Errorf("malformed token")
-	}
-	sig, rest := token[dot+1:], token[:dot]
-	dot = strings.LastIndex(rest, ".")
-	if dot < 0 {
-		return fmt.Errorf("malformed token")
-	}
-	expStr, rest := rest[dot+1:], rest[:dot]
-	dot = strings.LastIndex(rest, ".")
-	if dot < 0 {
-		return fmt.Errorf("malformed token")
-	}
-	streamID, rest := rest[dot+1:], rest[:dot]
-	dot = strings.Index(rest, ".")
-	if dot < 0 || rest[:dot] != go2rtcPlayTokenPrefix {
-		return fmt.Errorf("malformed token")
-	}
-	workerIP := rest[dot+1:]
-	if workerIP == "" || streamID == "" {
-		return fmt.Errorf("malformed token")
-	}
-
-	secret := go2rtcSecret()
-	if len(secret) == 0 {
-		return fmt.Errorf("proxy has no JWT secret configured")
-	}
-	payload := rest + "." + streamID + "." + expStr
-	if !hmac.Equal([]byte(sig), []byte(signGo2rtcPayload(payload, secret))) {
-		return fmt.Errorf("bad signature")
-	}
-
-	exp, err := strconv.ParseInt(expStr, 10, 64)
+	authURL := strings.TrimSuffix(*hubAppURLStr, "/") + "/api/v1/internal/go2rtc-auth"
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, authURL, nil)
 	if err != nil {
-		return fmt.Errorf("bad expiry")
+		return fmt.Errorf("build auth request: %w", err)
 	}
-	if time.Now().Unix() > exp {
-		return fmt.Errorf("token expired")
+	// 与 nginx 的 /_go2rtc_auth 保持一致: 头都取自本次请求本身,
+	// 上游 IP 由调用方从路径解析后传入, 不信任客户端自带的任何头.
+	req.Header.Set("X-Original-URI", r.URL.RequestURI())
+	req.Header.Set("X-Go2rtc-Path", g2path)
+	req.Header.Set("X-Go2rtc-IP", targetIP)
+
+	resp, err := authClient.Do(req)
+	if err != nil {
+		// 鉴权端不可达时失败关闭 (fail closed), 不能放行.
+		return fmt.Errorf("auth request failed: %w", err)
 	}
-	if workerIP != targetIP {
-		return fmt.Errorf("token is for worker %s, not %s", workerIP, targetIP)
-	}
-	// src 必须与令牌绑定的流一致, 否则令牌可被复用到同 worker 的其它流.
-	if src := r.URL.Query().Get("src"); src != "" && src != streamID {
-		return fmt.Errorf("token is for stream %s, not %s", streamID, src)
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("hub_app denied (status %d)", resp.StatusCode)
 	}
 	return nil
 }
+
+// authClient 访问本机 hub_app 的鉴权端点, 不需要跟随重定向, 也不该长时间阻塞.
+var authClient = &http.Client{Timeout: 5 * time.Second}
 
 // =============================================================================
 // CORS 辅助：go2rtc 不发 CORS 头，浏览器跨域会 block，

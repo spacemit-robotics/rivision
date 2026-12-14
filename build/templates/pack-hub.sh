@@ -102,9 +102,21 @@ fi
 #     - 源码树顶层 config/ 同时承载 prompts/ 与 rivision-hub.conf,
 #       语义统一为 "安装后 $INSTALL_DIR/config/ 的母本".
 #   包内结构不变: 仍是 $PKG_DIR/config/hub_app.toml.
-if [ -f "$HUB_DIR/config/hub_app.toml" ]; then
-    cp "$HUB_DIR/config/hub_app.toml" "$PKG_DIR/config/"
-    echo "  🌐 复制 hub_app 配置 (来自 config/hub_app.toml, 顶层单源)"
+#
+# ★ x86 源码树暂时没有顶层 config/hub_app.toml (仍在 hub_app/config/ 下),
+#   因此按"顶层单源 → 模块内"的顺序回退, 而不是静默跳过 (跳过 = 装了不生效).
+HUB_APP_TOML=""
+for candidate in "$HUB_DIR/config/hub_app.toml" "$HUB_APP_DIR/config/hub_app.toml"; do
+    if [ -f "$candidate" ]; then
+        HUB_APP_TOML="$candidate"
+        break
+    fi
+done
+if [ -n "$HUB_APP_TOML" ]; then
+    cp "$HUB_APP_TOML" "$PKG_DIR/config/"
+    echo "  🌐 复制 hub_app 配置 (来自 ${HUB_APP_TOML#$HUB_DIR/})"
+else
+    echo "  ⚠️  未找到 hub_app.toml (尝试过: $HUB_DIR/config/, $HUB_APP_DIR/config/)" >&2
 fi
 
 # 5b. 提示词配置 (config/prompts/)

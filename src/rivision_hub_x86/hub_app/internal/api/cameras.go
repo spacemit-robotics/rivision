@@ -23,8 +23,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -938,6 +940,150 @@ func (h *CameraHandlers) signPlaybackToken(workerIP, streamID string) string {
 // 不设太长: 令牌随 URL 出现在浏览器/日志中, 短期可限制泄漏影响;
 // 也不设太短: 播放页打开后 WebSocket 需要能持续握手.
 const playbackTokenTTL = 12 * time.Hour
+
+// go2rtcPlaybackPaths 是允许代理的 go2rtc 路径 (仅播放).
+//
+// 管理接口 (/api/config, /api/streams, /api/restart ...) 可以增删流、改配置,
+// 绝不能通过 Hub 反向代理对外开放.
+var go2rtcPlaybackPaths = map[string]bool{
+	"ws":               true, // 前端写法, nginx 会重写为 api/ws
+	"api/ws":           true,
+	"api/stream.mp4":   true,
+	"api/stream.flv":   true,
+	"api/stream.m3u8":  true,
+	"api/stream.mjpeg": true,
+	"api/frame.mp4":    true,
+}
+
+// verifyPlaybackToken 校验令牌签名与有效期, 返回绑定到的 (worker IP, 流 ID).
+//
+// ★ 从右往左解析: worker IP 本身含 ".", 不能简单按 "." 全切.
+func (h *CameraHandlers) verifyPlaybackToken(token string) (workerIP, streamID string, err error) {
+	if h.cfg == nil || h.cfg.Auth.JWTSecret == "" {
+		return "", "", fmt.Errorf("hub has no JWT secret configured")
+	}
+	sigIdx := strings.LastIndex(token, ".")
+	if sigIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	sig, rest := token[sigIdx+1:], token[:sigIdx]
+	expIdx := strings.LastIndex(rest, ".")
+	if expIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	expStr, rest := rest[expIdx+1:], rest[:expIdx]
+	streamIdx := strings.LastIndex(rest, ".")
+	if streamIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	streamID, rest = rest[streamIdx+1:], rest[:streamIdx]
+	prefixIdx := strings.Index(rest, ".")
+	if prefixIdx < 0 || rest[:prefixIdx] != "g2r1" {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	workerIP = rest[prefixIdx+1:]
+	if workerIP == "" || streamID == "" {
+		return "", "", fmt.Errorf("malformed token")
+	}
+
+	payload := rest + "." + streamID + "." + expStr
+	mac := hmac.New(sha256.New, []byte(h.cfg.Auth.JWTSecret))
+	mac.Write([]byte(payload))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		return "", "", fmt.Errorf("bad signature")
+	}
+
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return "", "", fmt.Errorf("bad expiry")
+	}
+	if time.Now().Unix() > exp {
+		return "", "", fmt.Errorf("token expired")
+	}
+	return workerIP, streamID, nil
+}
+
+// AuthorizeGo2rtcProxy 是 nginx auth_request 的子请求端点.
+//
+// nginx 在转发 /go2rtc/... 之前调用它 (见 config/rivision-hub.conf):
+//   - 200 ⇒ 放行
+//   - 其它状态码 ⇒ nginx 直接拒绝, 请求不会到达 worker 的 go2rtc
+//
+// 校验内容:
+//  1. 只允许播放类路径 (管理接口一律拒绝);
+//  2. 必须携带有效播放令牌 (签名 + 未过期);
+//  3. 上游 IP 必须是**已注册的 Worker**, 且与令牌绑定的 IP 一致;
+//  4. src 参数必须与令牌绑定的流一致.
+//
+// 这样即使客户端能直连 Hub 的 nginx, 也无法让它去访问任意地址 (SSRF),
+// 或读取 go2rtc 的管理接口.
+func (h *CameraHandlers) AuthorizeGo2rtcProxy(c *gin.Context) {
+	// 只接受本机 (nginx) 的调用: 该接口会暴露 "某 IP 是否已注册 Worker" 的信息.
+	if host, _, err := net.SplitHostPort(c.Request.RemoteAddr); err != nil || !isLoopbackHost(host) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	// nginx 通过 X-Original-URI 传原始请求行, 通过 X-Go2rtc-Path 传捕获的路径.
+	originalURI := c.GetHeader("X-Original-URI")
+	g2path := strings.TrimPrefix(c.GetHeader("X-Go2rtc-Path"), "/")
+	if originalURI == "" {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	u, err := url.ParseRequestURI(originalURI)
+	if err != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if !go2rtcPlaybackPaths[g2path] {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+
+	targetIP := c.GetHeader("X-Go2rtc-IP")
+	workerIP, streamID, err := h.verifyPlaybackToken(u.Query().Get("token"))
+	if err != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if targetIP != workerIP {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	// 上游必须是已注册的 Worker, 而不是任意主机.
+	if !h.isRegisteredWorkerIP(workerIP) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if src := u.Query().Get("src"); src != "" && src != streamID {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	c.AbortWithStatus(http.StatusOK)
+}
+
+// isRegisteredWorkerIP 判断该 IP 是否属于当前注册的 Worker.
+func (h *CameraHandlers) isRegisteredWorkerIP(ip string) bool {
+	if h.registry == nil {
+		return false
+	}
+	for _, w := range h.registry.ListWorkers() {
+		if w != nil && w.IP == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// isLoopbackHost 判断 host 是否为回环地址.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 // composeStreamURLs 拼装浏览器可访问的视频流 URL.
 //
