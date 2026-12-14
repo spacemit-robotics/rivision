@@ -1,6 +1,6 @@
 /**
  * RISC-V RVV 1.0 Intrinsics Verification Test
- * 
+ *
  * Compile on SpacemiT K1:
  *   gcc -march=rv64gcv_zvfhmin -mabi=lp64d -O3 -o rvv_test rvv_test.c
  *   ./rvv_test
@@ -102,10 +102,10 @@ static float impl_score_dot_rvv(
 
 /* ========================================================================
  * impl_score_l1 - L1 distance using RVV 1.0 (FIXED VERSION)
- * 
+ *
  * Key insight: Decompose each uint8 into lo/hi nibbles and reconstruct
  * as int16 values where the result is always positive (0-255).
- * 
+ *
  * Algorithm:
  *   uint8 val: lo = val & 0x0F, hi = (val >> 4) & 0x0F
  *   int16 full = lo + 16*hi  (range: 0-255, all positive)
@@ -251,18 +251,18 @@ static void fill_random(uint8_t* buf, uint32_t len, uint32_t seed) {
 
 static void test_l1_all_byte_pairs(void) {
     printf("\n=== L1: All 256x256 byte pairs ===\n");
-    
+
     int errors = 0;
     uint8_t qb, vb;
-    
+
     for (int q = 0; q < 256; q++) {
         for (int v = 0; v < 256; v++) {
             qb = (uint8_t)q;
             vb = (uint8_t)v;
-            
+
             float ref = ref_score_l1(&qb, &vb, 1);
             float rvv = impl_score_l1_rvv(&qb, &vb, 1);
-            
+
             if (rvv != ref) {
                 errors++;
                 if (errors <= 5) {
@@ -271,7 +271,7 @@ static void test_l1_all_byte_pairs(void) {
             }
         }
     }
-    
+
     printf("  Total errors: %d / 65536\n", errors);
     if (errors == 0) {
         printf("  ALL CORRECT\n");
@@ -283,48 +283,48 @@ static void test_l1_all_byte_pairs(void) {
 
 static void test_l1_known_cases(void) {
     printf("\n=== L1: Known test cases ===\n");
-    
+
     uint8_t q[] = {0};
     uint8_t v[] = {255};
-    
+
     test_eq_f32("|0-255|", 255.0f, impl_score_l1_rvv(q, v, 1));
     test_eq_f32("|255-0|", 255.0f, impl_score_l1_rvv(v, q, 1));
-    
+
     q[0] = 128; v[0] = 128;
     test_eq_f32("|128-128|", 0.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 0; v[0] = 0;
     test_eq_f32("|0-0|", 0.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 200; v[0] = 100;
     test_eq_f32("|200-100|", 100.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 100; v[0] = 200;
     test_eq_f32("|100-200|", 100.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 127; v[0] = 128;
     test_eq_f32("|127-128|", 1.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 255; v[0] = 0;
     test_eq_f32("|255-0|", 255.0f, impl_score_l1_rvv(q, v, 1));
-    
+
     q[0] = 128; v[0] = 255;
     test_eq_f32("|128-255|", 127.0f, impl_score_l1_rvv(q, v, 1));
 }
 
 static void test_l1_random(uint32_t seed) {
     printf("\n=== L1: Random dimensions ===\n");
-    
+
     uint32_t dims[] = {16, 32, 64, 128, 256, 512, 1024};
     uint8_t q[1024], v[1024];
-    
+
     for (size_t d = 0; d < sizeof(dims)/sizeof(dims[0]); d++) {
         fill_random(q, dims[d], seed + dims[d] * 13);
         fill_random(v, dims[d], seed + dims[d] * 17);
-        
+
         float expected = ref_score_l1(q, v, dims[d]);
         float actual = impl_score_l1_rvv(q, v, dims[d]);
-        
+
         char name[32];
         snprintf(name, sizeof(name), "dim=%u", dims[d]);
         test_eq_f32(name, expected, actual);
@@ -333,31 +333,31 @@ static void test_l1_random(uint32_t seed) {
 
 static void test_dot_known_cases(void) {
     printf("\n=== Dot: Known test cases ===\n");
-    
+
     uint8_t q[] = {1, 2, 3, 4};
     uint8_t v[] = {2, 3, 4, 5};
     test_eq_f32("1,2,3,4 * 2,3,4,5", 40.0f, impl_score_dot_rvv(q, v, 4));
-    
+
     memset(q, 0, 4); memset(v, 0, 4);
     test_eq_f32("zero * zero", 0.0f, impl_score_dot_rvv(q, v, 4));
-    
+
     memset(q, 255, 4); memset(v, 1, 4);
     test_eq_f32("255 * 1 (4 elements)", 1020.0f, impl_score_dot_rvv(q, v, 4));
 }
 
 static void test_dot_random(uint32_t seed) {
     printf("\n=== Dot: Random dimensions ===\n");
-    
+
     uint32_t dims[] = {16, 32, 64, 128, 256, 512, 1024};
     uint8_t q[1024], v[1024];
-    
+
     for (size_t d = 0; d < sizeof(dims)/sizeof(dims[0]); d++) {
         fill_random(q, dims[d], seed + dims[d] * 7);
         fill_random(v, dims[d], seed + dims[d] * 11);
-        
+
         float expected = ref_score_dot(q, v, dims[d]);
         float actual = impl_score_dot_rvv(q, v, dims[d]);
-        
+
         char name[32];
         snprintf(name, sizeof(name), "dim=%u", dims[d]);
         test_eq_f32(name, expected, actual);
@@ -366,15 +366,15 @@ static void test_dot_random(uint32_t seed) {
 
 static void test_xor_popcnt_known(void) {
     printf("\n=== XOR Popcount: Known cases ===\n");
-    
+
     uint8_t q[16] = {0};
     uint8_t v[16] = {0};
-    
+
     test_eq_u32("0 xor 0", 0, impl_xor_popcnt_rvv_uint128(q, v, 1));
-    
+
     memset(v, 0xFF, 16);
     test_eq_u32("0 xor 0xFF", 128, impl_xor_popcnt_rvv_uint128(q, v, 1));
-    
+
     memset(q, 0xAA, 16);
     memset(v, 0x55, 16);
     test_eq_u32("0xAA xor 0x55", 128, impl_xor_popcnt_rvv_uint128(q, v, 1));
@@ -382,28 +382,28 @@ static void test_xor_popcnt_known(void) {
 
 static void test_xor_popcnt_random(uint32_t seed) {
     printf("\n=== XOR Popcount: Random ===\n");
-    
+
     uint8_t q[128], v[128];
     fill_random(q, 128, seed);
     fill_random(v, 128, seed + 100);
-    
+
     uint32_t expected = ref_xor_popcnt(q, v, 8);
     uint32_t actual = impl_xor_popcnt_rvv_uint128(q, v, 8);
-    
+
     test_eq_u32("random 128 bytes", expected, actual);
 }
 
 static void test_large_dimensions(uint32_t seed) {
     printf("\n=== Large dimension stress test ===\n");
-    
+
     uint8_t q[4096], v[4096];
     fill_random(q, 4096, seed);
     fill_random(v, 4096, seed + 999);
-    
+
     float l1_expected = ref_score_l1(q, v, 4096);
     float l1_actual = impl_score_l1_rvv(q, v, 4096);
     test_eq_f32("L1 dim=4096", l1_expected, l1_actual);
-    
+
     float dot_expected = ref_score_dot(q, v, 4096);
     float dot_actual = impl_score_dot_rvv(q, v, 4096);
     test_eq_f32("Dot dim=4096", dot_expected, dot_actual);
@@ -411,14 +411,14 @@ static void test_large_dimensions(uint32_t seed) {
 
 int main(int argc, char** argv) {
     uint32_t seed = (argc > 1) ? (uint32_t)atoi(argv[1]) : (uint32_t)time(NULL);
-    
+
     printf("===========================================\n");
     printf("RISC-V RVV 1.0 Verification Test\n");
     printf("Target: SpacemiT K1 (rv64gcv_zvfhmin)\n");
     printf("===========================================\n");
     printf("Seed: %u\n", seed);
     printf("===========================================\n");
-    
+
     test_l1_all_byte_pairs();
     test_l1_known_cases();
     test_l1_random(seed);
@@ -427,17 +427,17 @@ int main(int argc, char** argv) {
     test_xor_popcnt_known();
     test_xor_popcnt_random(seed);
     test_large_dimensions(seed);
-    
+
     printf("\n===========================================\n");
     printf("RESULTS: %d passed, %d failed\n", passed, failed);
     printf("===========================================\n");
-    
+
     if (failed == 0) {
         printf("\n*** ALL RVV TESTS PASSED ***\n");
         printf("*** RISC-V implementation is functionally equivalent ***\n");
     } else {
         printf("\n*** SOME TESTS FAILED ***\n");
     }
-    
+
     return failed > 0 ? 1 : 0;
 }
