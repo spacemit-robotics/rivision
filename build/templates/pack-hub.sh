@@ -113,10 +113,18 @@ if [ -d "$HUB_DIR/config/prompts" ]; then
     cp "$HUB_DIR/config/prompts"/*.json "$PKG_DIR/config/prompts/" 2>/dev/null || true
     echo "  🌐 复制提示词配置 (config/prompts/)"
 fi
-# rivision_hub.conf 在 rivision_hub/config/ 下
-if [ -f "$HUB_DIR/config/rivision-hub.conf" ]; then
-    cp "$HUB_DIR/config/rivision-hub.conf" "$PKG_DIR/config/"
-    echo "  🌐 复制 nginx 配置"
+# 5c. nginx 站点配置
+#
+# ★ 文件名必须是 rivision-hub.conf: install-hub.sh 只认这一个名字
+#   (/etc/nginx/sites-available/rivision-hub.conf).
+#   x86 源码树里曾叫 rivision_hub.conf (下划线), 打包时被静默跳过,
+#   结果是装了 Web UI 却没有站点配置, 80 端口不提供页面与 API 反代.
+NGINX_SITE_CONF="$HUB_DIR/config/rivision-hub.conf"
+if [ ! -f "$NGINX_SITE_CONF" ]; then
+    echo "  ⚠️  未找到 nginx 站点配置: $NGINX_SITE_CONF (安装后需手动配置)" >&2
+else
+    cp "$NGINX_SITE_CONF" "$PKG_DIR/config/"
+    echo "  🌐 复制 nginx 配置 (config/rivision-hub.conf)"
 fi
 
 # 6. hub_ai 三方库 (ort + mpp)

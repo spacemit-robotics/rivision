@@ -466,6 +466,28 @@ WEB_X86_OUT_DIR := $(DIST_DIR)/web-x86
 WEB_STAMP   := $(CURDIR)/.web.stamp
 
 # web-copy 默认拷贝到 RISC-V64 包目录 (向后兼容 make hub)
+#
+# ★ P2: 构建/复制失败必须中止打包.
+#
+#   修复前: `npx vite build 2>&1 | tail -5 || {...}`, 管道的退出状态是 tail 的,
+#   Vite 失败也会被当成成功, 随后仍会复制上一次的 dist (甚至 cp 失败也被
+#   后面的成功提示掩盖), 最终发出含旧页面或缺页面的包.
+WEB_BUILD_LOG := $(CURDIR)/.web-build.log
+
+# build_web 宏: 在 $(1) 目录构建, 日志写入 $(WEB_BUILD_LOG), 失败即 exit 1.
+define build_web
+	cd $(1) && npx vite build > $(WEB_BUILD_LOG) 2>&1 || { \
+		echo "  $(RED)❌ Web 构建失败 ($(1))$(NC)"; \
+		tail -20 $(WEB_BUILD_LOG); \
+		exit 1; \
+	}; \
+	tail -5 $(WEB_BUILD_LOG); \
+	if [ ! -d "$(1)/dist" ] || [ -z "$$(ls -A $(1)/dist 2>/dev/null)" ]; then \
+		echo "  $(RED)❌ Web 构建产物为空: $(1)/dist$(NC)"; \
+		exit 1; \
+	fi
+endef
+
 web-copy: $(WEB_TS_FILES)
 	@printf '$(BLUE)📦 构建 + 拷贝 web (增量)$(NC)\n'
 	@if [ ! -d "$(HUB_WEB_DIR)" ]; then \
@@ -475,12 +497,12 @@ web-copy: $(WEB_TS_FILES)
 			echo "  $(YELLOW)⚠️  node_modules 不存在，先安装依赖...$(NC)"; \
 			cd $(HUB_WEB_DIR) && npm install --no-audit --no-fund --ignore-scripts; \
 		fi; \
-		cd $(HUB_WEB_DIR) && npx vite build 2>&1 | tail -5 || { \
-			echo "  $(RED)❌ Web 构建失败$(NC)"; exit 1; \
-		}; \
+		$(call build_web,$(HUB_WEB_DIR)); \
 		mkdir -p $(WEB_OUT_DIR); \
 		rm -rf $(WEB_OUT_DIR)/* 2>/dev/null || true; \
-		cp -r $(HUB_WEB_DIR)/dist/* $(WEB_OUT_DIR)/; \
+		cp -r $(HUB_WEB_DIR)/dist/* $(WEB_OUT_DIR)/ || { \
+			echo "  $(RED)❌ Web 拷贝失败: $(HUB_WEB_DIR)/dist -> $(WEB_OUT_DIR)$(NC)"; exit 1; \
+		}; \
 		echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_OUT_DIR)"; \
 	fi
 	@touch $(WEB_STAMP)
@@ -509,12 +531,12 @@ web-copy-x86:
 		echo "  $(YELLOW)⚠️  node_modules 不存在，先安装依赖...$(NC)"; \
 		cd $(WEB_X86_SRC_DIR) && npm install --no-audit --no-fund --ignore-scripts; \
 	fi; \
-	cd $(WEB_X86_SRC_DIR) && npx vite build 2>&1 | tail -5 || { \
-		echo "  $(RED)❌ Web 构建失败$(NC)"; exit 1; \
-	}; \
+	$(call build_web,$(WEB_X86_SRC_DIR)); \
 	mkdir -p $(WEB_X86_OUT_DIR); \
 	rm -rf $(WEB_X86_OUT_DIR)/* 2>/dev/null || true; \
-	cp -r $(WEB_X86_SRC_DIR)/dist/* $(WEB_X86_OUT_DIR)/; \
+	cp -r $(WEB_X86_SRC_DIR)/dist/* $(WEB_X86_OUT_DIR)/ || { \
+		echo "  $(RED)❌ Web 拷贝失败: $(WEB_X86_SRC_DIR)/dist -> $(WEB_X86_OUT_DIR)$(NC)"; exit 1; \
+	}; \
 	echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_X86_OUT_DIR) ($$(du -sh $(WEB_X86_OUT_DIR) | cut -f1), $$(find $(WEB_X86_OUT_DIR) -type f | wc -l) 个文件)"
 
 # ============================================================
@@ -719,12 +741,31 @@ llama-server-x64: $(HUB_X86_LLAMA_BIN)
 	@if [ -f "$(HUB_X86_LLAMA_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_X86_LLAMA_BIN) | cut -f1)"; fi
 	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
 
+# llama-server x64 二进制
+#
+# ★ P1: 全新检出时该文件不存在 (third_party/llama.cpp 不入库), 而 hub_x64
+#   依赖它. 修复前只报 "请先编译 llama.cpp", 没有说明从哪来、放哪里.
+#
+#   现在:
+#     1. 源码树存在 ⇒ 直接用 cmake 编译 (增量, 已编译过则秒过);
+#     2. 源码树不存在 ⇒ 打印可直接照做的获取步骤后失败.
 $(HUB_X86_LLAMA_BIN):
 	@echo "$(MAGENTA)$(BANNER_TOP)$(NC)"
-	@echo "$(call banner-print,$(MAGENTA),🔍 Hub x64 :: llama-server (verify x86_64))"
+	@echo "$(call banner-print,$(MAGENTA),🔍 Hub x64 :: llama-server (x86_64))"
+	@if [ ! -f "$(HUB_X86_LLAMA_BIN)" ] && [ -f "$(HUB_X86_LLAMA_DIR)/CMakeLists.txt" ]; then \
+		echo "  $(CYAN)→$(NC) 从源码构建 llama-server: $(HUB_X86_LLAMA_DIR)"; \
+		mkdir -p $(HUB_X86_LLAMA_BUILD); \
+		cd $(HUB_X86_LLAMA_BUILD) && cmake .. -DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) -DLLAMA_BUILD_TESTS=OFF \
+			|| { echo "  $(RED)❌ llama.cpp cmake 配置失败$(NC)"; exit 1; }; \
+		cd $(HUB_X86_LLAMA_BUILD) && $(MAKE) -j$$(nproc) llama-server \
+			|| { echo "  $(RED)❌ llama-server 编译失败$(NC)"; exit 1; }; \
+	fi
 	@if [ ! -f "$(HUB_X86_LLAMA_BIN)" ]; then \
 		echo "  $(RED)❌ llama-server x86_64 二进制不存在: $(HUB_X86_LLAMA_BIN)$(NC)"; \
-		echo "  请先编译 llama.cpp"; \
+		echo "  请获取 llama.cpp 源码并放到该目录, 然后重跑 make hub_x64:"; \
+		echo "    git clone https://github.com/ggml-org/llama.cpp $(HUB_X86_LLAMA_DIR)"; \
+		echo "    cd $(HUB_X86_LLAMA_DIR) && cmake -B build -DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) -DLLAMA_BUILD_TESTS=OFF"; \
+		echo "    cmake --build build -j\$$(nproc) --target llama-server"; \
 		exit 1; \
 	fi
 	@ARCH=$$(file $(HUB_X86_LLAMA_BIN) | grep -oE 'x86-64|x86_64|amd64' || echo "unknown"); \

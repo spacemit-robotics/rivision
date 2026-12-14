@@ -177,6 +177,19 @@ make worker              # Compile worker_app + verify go2rtc / qdrant prebuilt 
 
 ### 5. Build x86_64 Hub (x86_64 host)
 
+The x86 Hub needs an x86_64 `llama-server` binary, built from `src/rivision_hub_x86/hub_ai/third_party/llama.cpp`, which is not checked in. Prepare it once before the first build:
+
+```bash
+# First time only: fetch and build llama.cpp (make hub_x64 reuses it afterwards)
+cd src/rivision_hub_x86/hub_ai/third_party
+git clone https://github.com/ggml-org/llama.cpp
+cd llama.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF
+cmake --build build -j$(nproc) --target llama-server
+```
+
+> Alternatively run `cd build && make llama-server-x64`: it compiles automatically when the source tree exists, and prints the same steps when it is missing.
+
 ```bash
 cd build
 make hub_x64             # Only executable on x86_64; builds x86 Hub

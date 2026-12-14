@@ -176,6 +176,19 @@ make worker              # 编译 worker_app + 验证 go2rtc / qdrant 预编译�
 
 ### 5. 构建 x86_64 Hub（x86_64 主机）
 
+x86 Hub 需要 `llama-server` 的 x86_64 二进制，它由 `src/rivision_hub_x86/hub_ai/third_party/llama.cpp` 编译而来，而该源码树不入库。首次构建前需要准备：
+
+```bash
+# 首次: 获取并编译 llama.cpp (仅需一次, 之后 make hub_x64 会复用)
+cd src/rivision_hub_x86/hub_ai/third_party
+git clone https://github.com/ggml-org/llama.cpp
+cd llama.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF
+cmake --build build -j$(nproc) --target llama-server
+```
+
+> 也可直接运行 `cd build && make llama-server-x64`：若源码树已存在，它会自动编译；缺失时打印同样的步骤。
+
 ```bash
 cd build
 make hub_x64             # 仅 x86_64 可执行，构建 x86 Hub
