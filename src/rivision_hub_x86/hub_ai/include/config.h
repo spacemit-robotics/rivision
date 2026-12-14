@@ -15,8 +15,8 @@
  *------------------------------------------------------------------------------
  */
 
-#ifndef HUB_AI_CONFIG_H
-#define HUB_AI_CONFIG_H
+#ifndef CONFIG_H
+#define CONFIG_H
 
 #include <stdbool.h>
 
@@ -107,4 +107,4 @@ extern "C" void HubAIConfig_Destroy(HubAIConfig* cfg);
 }
 #endif
 
-#endif  /* HUB_AI_CONFIG_H */
+#endif  /* CONFIG_H */

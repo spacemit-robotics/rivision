@@ -104,7 +104,7 @@ const CoreAllocation* CoreAllocator_Alloc(const char* name, int num_cores, int* 
     }
 
     LOG_DEBUG("CoreAllocator (x86_64 no-op): registered '%s' request for %d cores (no actual binding)",
-             name, num_cores);
+            name, num_cores);
 
     pthread_mutex_unlock(&g_allocator.mu);
     return alloc;

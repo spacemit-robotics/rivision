@@ -48,7 +48,7 @@ extern "C" void HubAIConfig_InitDefaults(HubAIConfig* cfg) {
     cfg->model.max_tokens = 512;
     cfg->model.top_p = 0.9f;
     std::snprintf(cfg->model.text_core_affinity, sizeof(cfg->model.text_core_affinity),
-                  "8,9,10,11,12,13,14,15");
+                "8,9,10,11,12,13,14,15");
 
     cfg->startup_timeout_ms = 60000;
     cfg->health_check_ms = 5000;
@@ -148,12 +148,12 @@ static int parse_yaml_line(HubAIConfig* cfg, const char* line) {
     } else if (std::strcmp(k, "top_p") == 0 || std::strcmp(key, "model_top_p") == 0) {
         cfg->model.top_p = static_cast<float>(std::atof(value));
     } else if (std::strcmp(k, "npu_cores") == 0 ||
-               std::strcmp(k, "text_core_affinity") == 0 ||
-               std::strcmp(key, "npu_cores") == 0) {
+            std::strcmp(k, "text_core_affinity") == 0 ||
+            std::strcmp(key, "npu_cores") == 0) {
         std::snprintf(cfg->model.text_core_affinity, sizeof(cfg->model.text_core_affinity), "%s", value);
     } else if (std::strcmp(k, "enable") == 0) {
         cfg->model.enable = (std::strcmp(value, "true") == 0 ||
-                             std::strcmp(value, "1") == 0);
+                            std::strcmp(value, "1") == 0);
     }
     /* --- lifecycle / startup fields --- */
     else if (std::strcmp(key, "startup_timeout_ms") == 0) {
@@ -178,15 +178,15 @@ static int parse_yaml_line(HubAIConfig* cfg, const char* line) {
     }
     /* --- tcm.* fields --- */
     else if (std::strcmp(k, "auto_clear") == 0 ||
-             std::strcmp(k, "tcm_auto_clear") == 0) {
+            std::strcmp(k, "tcm_auto_clear") == 0) {
         cfg->tcm.auto_clear = (std::strcmp(value, "true") == 0 ||
                                 std::strcmp(value, "1") == 0 ||
                                 std::strcmp(value, "yes") == 0);
     } else if (std::strcmp(k, "detect_window_sec") == 0 ||
-               std::strcmp(k, "tcm_detect_window_sec") == 0) {
+            std::strcmp(k, "tcm_detect_window_sec") == 0) {
         cfg->tcm.detect_window_sec = std::atoi(value);
     } else if (std::strcmp(k, "clear_timeout_ms") == 0 ||
-               std::strcmp(k, "tcm_clear_timeout_ms") == 0) {
+            std::strcmp(k, "tcm_clear_timeout_ms") == 0) {
         cfg->tcm.clear_timeout_ms = std::atoi(value);
     } else if (std::strcmp(k, "smi_path") == 0 || std::strcmp(k, "tcm_smi_path") == 0) {
         std::snprintf(cfg->tcm.smi_path, sizeof(cfg->tcm.smi_path), "%s", value);
@@ -314,7 +314,7 @@ extern "C" void HubAIConfig_Print(const HubAIConfig* cfg) {
     std::fprintf(stderr, "  tcm.detect_window_sec: %d\n", cfg->tcm.detect_window_sec);
     std::fprintf(stderr, "  tcm.clear_timeout_ms: %d\n", cfg->tcm.clear_timeout_ms);
     std::fprintf(stderr, "  tcm.smi_path: %s\n",
-                 cfg->tcm.smi_path[0] ? cfg->tcm.smi_path : "(auto-detect)");
+                cfg->tcm.smi_path[0] ? cfg->tcm.smi_path : "(auto-detect)");
     std::fprintf(stderr, "=========================================\n");
 }
 

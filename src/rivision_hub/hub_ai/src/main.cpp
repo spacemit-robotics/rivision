@@ -164,14 +164,14 @@ int main(int argc, char* argv[]) {
     mgr_cfg.top_p = cfg.model.top_p;
     mgr_cfg.max_tokens = cfg.model.max_tokens;
     snprintf(mgr_cfg.text_core_affinity, sizeof(mgr_cfg.text_core_affinity),
-             "%s", cfg.model.text_core_affinity);
+            "%s", cfg.model.text_core_affinity);
     mgr_cfg.startup_timeout_ms = cfg.startup_timeout_ms;
     mgr_cfg.health_check_ms = cfg.health_check_ms;
     mgr_cfg.max_restart_attempts = cfg.max_restart_attempts;
     mgr_cfg.timeout_ms = cfg.timeout_ms;
     mgr_cfg.cache_ram_mb = 0;  /* use manager default */
     snprintf(mgr_cfg.ld_library_path, sizeof(mgr_cfg.ld_library_path),
-             "%s", cfg.ld_library_path);
+            "%s", cfg.ld_library_path);
     if (cfg.binary_path[0]) {
         snprintf(mgr_cfg.binary_path, sizeof(mgr_cfg.binary_path), "%s", cfg.binary_path);
     }
@@ -218,9 +218,9 @@ int main(int argc, char* argv[]) {
                 LlamaServerManager_GetStats(g_state.mgr, &uptime_ms, &restart_count);
             }
             LOG_INFO("[HUB-AI] llama-server healthy=%s uptime=%lds restarts=%d",
-                     healthy ? "yes" : "no",
-                     (long)(uptime_ms / 1000),
-                     restart_count);
+                    healthy ? "yes" : "no",
+                    (long)(uptime_ms / 1000),
+                    restart_count);
             last_stats = now;
         }
     }

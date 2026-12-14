@@ -15,8 +15,8 @@
  *------------------------------------------------------------------------------
  */
 
-#ifndef HUB_AI_LOG_H
-#define HUB_AI_LOG_H
+#ifndef LOG_H
+#define LOG_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,4 +57,4 @@ void Log_Print(int level, const char* file, int line, const char* fmt, ...);
 }
 #endif
 
-#endif  // HUB_AI_LOG_H
+#endif  // LOG_H

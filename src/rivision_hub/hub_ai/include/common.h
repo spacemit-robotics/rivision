@@ -14,7 +14,8 @@
  *------------------------------------------------------------------------------
  */
 
-#pragma once
+#ifndef COMMON_H
+#define COMMON_H
 
 #include <cstdint>
 
@@ -45,3 +46,5 @@ constexpr float  DEFAULT_TEMPERATURE   = 0.7f;
 constexpr float  DEFAULT_TOP_P        = 0.9f;
 
 } // namespace hub_ai
+
+#endif  // COMMON_H

@@ -392,8 +392,8 @@ static void setupChildEnv(const LlamaMgrConfig* cfg) {
      *       cores: [12, 13, 14, 15]
      */
     const char* affinity = cfg->text_core_affinity[0]
-                               ? cfg->text_core_affinity
-                               : "12,13,14,15";
+                            ? cfg->text_core_affinity
+                            : "12,13,14,15";
     setenv("SPACEMIT_PERFER_CORE_ID", affinity, 1);
     LOG_INFO("Set SPACEMIT_PERFER_CORE_ID=%s for llama-server child", affinity);
 
@@ -402,7 +402,7 @@ static void setupChildEnv(const LlamaMgrConfig* cfg) {
      * /tmp/llama-spawn-debug.txt convention. */
     {
         int dbg_fd = open("/tmp/llama-spawn-debug.txt",
-                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (dbg_fd >= 0) {
             char dbg[4096];
             int n = snprintf(dbg, sizeof(dbg),
@@ -420,7 +420,7 @@ static void setupChildEnv(const LlamaMgrConfig* cfg) {
      * that we missed. Mirrors hub_ai's /tmp/llama-spawn-env.txt. */
     {
         int env_fd = open("/tmp/llama-spawn-env.txt",
-                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (env_fd >= 0) {
             extern char** environ;
             char line[1024];
@@ -441,7 +441,7 @@ static void redirectStdio() {
         close(devnull);
     }
     int err_fd = open("/tmp/llama-spawn-stderr.txt",
-                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (err_fd >= 0) {
         dup2(err_fd, STDERR_FILENO);
         close(err_fd);
@@ -550,7 +550,7 @@ void LlamaServerManager_SetBinaryPath(LlamaServerManager* mgr, const char* path)
 }
 
 void LlamaServerManager_SetStatusCallback(LlamaServerManager* mgr,
-                                          LlamaMgrStatusCallback cb) {
+                                        LlamaMgrStatusCallback cb) {
     if (mgr) mgr->status_callback = cb;
 }
 
@@ -566,8 +566,8 @@ const char* LlamaServerManager_GetEndpoint(LlamaServerManager* mgr) {
 }
 
 void LlamaServerManager_GetStats(LlamaServerManager* mgr,
-                                  LMGS64* out_uptime_ms,
-                                  LMGS32* out_restart_count) {
+                                LMGS64* out_uptime_ms,
+                                LMGS32* out_restart_count) {
     if (!mgr) return;
     std::lock_guard<std::mutex> lock(mgr->mu);
     if (out_uptime_ms) *out_uptime_ms = getCurrentTimeMs() - mgr->start_time_ms;
@@ -605,7 +605,7 @@ static pid_t spawnChild(LlamaServerManager* mgr, const LlamaMgrConfig* cfg,
                 close(early_fd);
             }
             int early_argv_fd = open("/tmp/child-very-early-argv.txt",
-                                     O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                                    O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (early_argv_fd >= 0) {
                 char hdr[128];
                 int n = snprintf(hdr, sizeof(hdr),
@@ -628,7 +628,7 @@ static pid_t spawnChild(LlamaServerManager* mgr, const LlamaMgrConfig* cfg,
         execve(binary, (char* const*)mgr->cmdline.argv.data(), environ);
         // If execve returns, it failed
         int err_out = open("/tmp/llama-spawn-stderr.txt",
-                          O_WRONLY | O_CREAT | O_APPEND, 0644);
+                        O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (err_out >= 0) {
             char msg[512];
             int n = snprintf(msg, sizeof(msg),
@@ -666,11 +666,11 @@ static bool restartInternal(LlamaServerManager* mgr) {
     }
 
     LOG_INFO("llama-server restarted (PID=%d, attempt=%d)",
-             pid, mgr->restart_count);
+            pid, mgr->restart_count);
 
     LMGS32 timeout_ms = cfg->startup_timeout_ms > 0
-                         ? cfg->startup_timeout_ms
-                         : DEFAULT_STARTUP_TIMEOUT_MS;
+                        ? cfg->startup_timeout_ms
+                        : DEFAULT_STARTUP_TIMEOUT_MS;
 
     if (waitForHealthy(mgr->endpoint, timeout_ms)) {
         std::lock_guard<std::mutex> lock(mgr->mu);
@@ -697,11 +697,11 @@ static bool restartInternal(LlamaServerManager* mgr) {
 
 static void monitorThreadFunc(LlamaServerManager* mgr) {
     LMGS32 max_attempts = mgr->config.max_restart_attempts > 0
-                           ? mgr->config.max_restart_attempts
-                           : DEFAULT_MAX_RESTART_ATTEMPTS;
+                        ? mgr->config.max_restart_attempts
+                        : DEFAULT_MAX_RESTART_ATTEMPTS;
 
     LOG_INFO("monitor thread started (max_attempts=%d, window=%ds)",
-             max_attempts, CRASH_WINDOW_SEC);
+            max_attempts, CRASH_WINDOW_SEC);
 
     fd_set rfds;
     int pipe_fd = g_sigchld_pipe[0];
@@ -742,10 +742,10 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
                     // Child exited
                     if (WIFEXITED(status)) {
                         LOG_INFO("llama-server (PID %d) exited with status %d",
-                                 ret, WEXITSTATUS(status));
+                                ret, WEXITSTATUS(status));
                     } else if (WIFSIGNALED(status)) {
                         LOG_INFO("llama-server (PID %d) killed by signal %d",
-                                 ret, WTERMSIG(status));
+                                ret, WTERMSIG(status));
                     }
                     mgr->running = false;
                     mgr->server_pid = -1;
@@ -770,15 +770,15 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
                 mgr->last_crash_time = now;
 
                 LOG_WARN("llama-server crashed (consecutive=%d/%d within %ds)",
-                         mgr->consecutive_crash_count, max_attempts, CRASH_WINDOW_SEC);
+                        mgr->consecutive_crash_count, max_attempts, CRASH_WINDOW_SEC);
 
                 if (mgr->status_callback)
                     mgr->status_callback(FALSE, "llama-server crashed");
 
                 if (mgr->consecutive_crash_count >= max_attempts) {
                     LOG_ERROR("exceeded max_restart_attempts=%d in %ds; "
-                             "giving up and exiting so outer supervisor restarts",
-                             max_attempts, CRASH_WINDOW_SEC);
+                            "giving up and exiting so outer supervisor restarts",
+                            max_attempts, CRASH_WINDOW_SEC);
                     kill(getpid(), SIGTERM);
                     return;
                 }
@@ -813,9 +813,9 @@ LMGS32 LlamaServerManager_Start(LlamaServerManager* mgr, const LlamaMgrConfig* c
     }
 
     snprintf(mgr->endpoint, sizeof(mgr->endpoint),
-             "http://%s:%d",
-             cfg->host[0] ? cfg->host : "127.0.0.1",
-             cfg->port > 0 ? cfg->port : 9090);
+            "http://%s:%d",
+            cfg->host[0] ? cfg->host : "127.0.0.1",
+            cfg->port > 0 ? cfg->port : 9090);
 
     pid_t pid = spawnChild(mgr, cfg, binary);
     if (pid < 0) return -1;
@@ -824,8 +824,8 @@ LMGS32 LlamaServerManager_Start(LlamaServerManager* mgr, const LlamaMgrConfig* c
     LOG_INFO("Started llama-server (PID: %d)", pid);
 
     LMGS32 timeout_ms = cfg->startup_timeout_ms > 0
-                         ? cfg->startup_timeout_ms
-                         : DEFAULT_STARTUP_TIMEOUT_MS;
+                        ? cfg->startup_timeout_ms
+                        : DEFAULT_STARTUP_TIMEOUT_MS;
 
     if (!waitForHealthy(mgr->endpoint, timeout_ms)) {
         LOG_ERROR("llama-server startup timeout after %dms", timeout_ms);
@@ -843,11 +843,11 @@ LMGS32 LlamaServerManager_Start(LlamaServerManager* mgr, const LlamaMgrConfig* c
         mgr->monitor_thread_started = true;
         mgr->monitor_thread.detach();
         LOG_INFO("crash-restart monitor started "
-                 "(max_attempts=%d, window=%ds)",
-                 cfg->max_restart_attempts > 0
-                     ? cfg->max_restart_attempts
-                     : DEFAULT_MAX_RESTART_ATTEMPTS,
-                 CRASH_WINDOW_SEC);
+                "(max_attempts=%d, window=%ds)",
+                cfg->max_restart_attempts > 0
+                    ? cfg->max_restart_attempts
+                    : DEFAULT_MAX_RESTART_ATTEMPTS,
+                CRASH_WINDOW_SEC);
     }
 
     LOG_INFO("llama-server ready at %s", mgr->endpoint);

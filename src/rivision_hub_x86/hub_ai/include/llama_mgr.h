@@ -18,8 +18,8 @@
  *------------------------------------------------------------------------------
  */
 
-#ifndef RIVISION_LLAMA_MGR_H
-#define RIVISION_LLAMA_MGR_H
+#ifndef LLAMA_MGR_H
+#define LLAMA_MGR_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -233,7 +233,7 @@ void LlamaServerManager_SetBinaryPath(LlamaServerManager* mgr, const char* path)
  * NULL = no callback (default).
  */
 void LlamaServerManager_SetStatusCallback(LlamaServerManager* mgr,
-                                          LlamaMgrStatusCallback cb);
+                                        LlamaMgrStatusCallback cb);
 
 /**
  * Set a custom logger. NULL = use default (fprintf to stderr).
@@ -262,4 +262,4 @@ LMGS32 LlamaServerManager_FetchMetrics(LlamaServerManager* mgr,
 }
 #endif
 
-#endif /* RIVISION_LLAMA_MGR_H */
+#endif /* LLAMA_MGR_H */

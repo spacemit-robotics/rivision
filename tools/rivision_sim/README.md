@@ -94,7 +94,7 @@ rivision_sim/
 │   └── cam1~4.mp4
 ├── gb28181-sim/                # GB28181 模拟器源码
 ├── onvif-sim/                  # ONVIF 模拟器源码
-├── simple-rtsp-server/         # RTSP 服务器 (C)
+├── third_party/simple-rtsp-server/  # RTSP 服务器 (C, 上游 BreakingY/simple-rtsp-server)
 └── onvif-go/                   # ONVIF 服务端库
 ```
 

@@ -69,7 +69,7 @@ const CoreAllocation* CoreAllocator_Alloc(const char* name, int num_cores, int* 
     }
 
     LOG_INFO("CoreAllocator: allocated '%s' on cores [%s]",
-             name, alloc->core_ids[0] >= 0 ? "configured" : "none");
+            name, alloc->core_ids[0] >= 0 ? "configured" : "none");
 
     pthread_mutex_unlock(&g_allocator.mu);
     return alloc;

@@ -47,16 +47,16 @@ rtsp-server:
 	# 应用 RiVision 自定义补丁（含 OPTIONS * 修复、auth 兼容性修复、memcpy 安全加固）
 	@if [ -f ../patches/simple-rtsp-server.patch ]; then \
 		echo "      [~] Applying patches/simple-rtsp-server.patch..."; \
-		cd simple-rtsp-server && git apply --check ../patches/simple-rtsp-server.patch 2>/dev/null && \
+		cd third_party/simple-rtsp-server && git apply --check ../patches/simple-rtsp-server.patch 2>/dev/null && \
 			git apply ../patches/simple-rtsp-server.patch || \
 			echo "      [!] Patch already applied or conflicts (skip)"; \
 		cd ..; \
 	fi
-	cd simple-rtsp-server && rm -rf build && mkdir -p build && cd build && \
+	cd third_party/simple-rtsp-server && rm -rf build && mkdir -p build && cd build && \
 		cmake .. -DCMAKE_BUILD_TYPE=Release -DRTSP_FILE_SERVER=ON -DDEVICE_LIVE=ON && \
 		make -j$$(nproc) && \
-		cp rtsp_server_file ../../$(BIN_DIR)/rtsp-server && \
-		cp librtsp_server.so ../../$(BIN_DIR)/
+		cp rtsp_server_file ../../../$(BIN_DIR)/rtsp-server && \
+		cp librtsp_server.so ../../../$(BIN_DIR)/
 	@echo "      ✅ rtsp-server"
 
 # === 清理 ===
@@ -64,7 +64,7 @@ rtsp-server:
 clean:
 	@echo "Cleaning rivision_sim..."
 	rm -rf $(BIN_DIR)
-	rm -rf simple-rtsp-server/build
+	rm -rf third_party/simple-rtsp-server/build
 	@echo "✅ 清理完成"
 
 # === 帮助 ===

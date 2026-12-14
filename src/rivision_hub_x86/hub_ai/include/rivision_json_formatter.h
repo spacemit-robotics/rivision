@@ -42,7 +42,8 @@
 // Or directly:
 //   logger->set_formatter(std::make_shared<rivision::JsonLogFormatter>("hub_ai"));
 
-#pragma once
+#ifndef RIVISION_JSON_FORMATTER_H
+#define RIVISION_JSON_FORMATTER_H
 
 #include <spdlog/spdlog.h>
 #include <spdlog/formatter.h>
@@ -69,7 +70,7 @@ public:
         auto now = std::chrono::system_clock::now();
         std::time_t t = std::chrono::system_clock::to_time_t(now);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      now.time_since_epoch()).count() % 1000;
+                    now.time_since_epoch()).count() % 1000;
         std::tm tm_buf{};
         localtime_r(&t, &tm_buf);
         // %z yields +0800; append colon for true RFC 3339 (+08:00)
@@ -80,7 +81,7 @@ public:
         std::strftime(ts_buf, sizeof(ts_buf), "%Y-%m-%dT%H:%M:%S", &tm_buf);
         char final_ts[80];
         snprintf(final_ts, sizeof(final_ts), "%s.%03lld%s",
-                 ts_buf, static_cast<long long>(ms), tzcolon);
+                ts_buf, static_cast<long long>(ms), tzcolon);
 
         // 2. level string
         const char* level_str = "info";
@@ -111,7 +112,7 @@ public:
                     if (static_cast<unsigned char>(c) < 0x20) {
                         char buf[8];
                         snprintf(buf, sizeof(buf), "\\u%04x",
-                                 static_cast<unsigned char>(c));
+                                static_cast<unsigned char>(c));
                         for (char* q = buf; *q; ++q) escaped.push_back(*q);
                     } else {
                         escaped.push_back(c);
@@ -121,10 +122,10 @@ public:
 
         // 4. Assemble final JSON line
         fmt::format_to(std::back_inserter(dest),
-                       FMT_STRING("{{\"ts\":\"{}\",\"level\":\"{}\","
-                                  "\"component\":\"{}\",\"pid\":{},\"msg\":\"{}\"}}\n"),
-                       final_ts, level_str, component_, pid_,
-                       std::string(escaped.begin(), escaped.end()));
+                    FMT_STRING("{{\"ts\":\"{}\",\"level\":\"{}\","
+                                "\"component\":\"{}\",\"pid\":{},\"msg\":\"{}\"}}\n"),
+                    final_ts, level_str, component_, pid_,
+                    std::string(escaped.begin(), escaped.end()));
     }
 
     std::unique_ptr<spdlog::formatter> clone() const override {
@@ -137,3 +138,5 @@ private:
 };
 
 } // namespace rivision
+
+#endif  // RIVISION_JSON_FORMATTER_H

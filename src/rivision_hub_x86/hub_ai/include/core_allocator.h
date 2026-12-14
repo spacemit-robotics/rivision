@@ -19,8 +19,8 @@
  *------------------------------------------------------------------------------
  */
 
-#ifndef HUB_AI_CORE_ALLOCATOR_H
-#define HUB_AI_CORE_ALLOCATOR_H
+#ifndef CORE_ALLOCATOR_H
+#define CORE_ALLOCATOR_H
 
 #include <stdbool.h>
 
@@ -67,4 +67,4 @@ void CoreAllocator_Cleanup(void);
 }
 #endif
 
-#endif /* HUB_AI_CORE_ALLOCATOR_H */
+#endif /* CORE_ALLOCATOR_H */
