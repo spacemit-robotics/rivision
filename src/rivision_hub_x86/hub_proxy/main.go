@@ -162,13 +162,22 @@ func wsProxyHandler(target *url.URL) http.Handler {
 		log.Printf("[ws] %s %s -> %s (connected)", r.RemoteAddr, r.URL.RequestURI(), backendHost+backendPath)
 
 		// 6. 双向 copy（任一方向断开则结束）
+		//
+		// ★ P2: 必须走各自的 bufio.Reader, 不能直接读裸连接.
+		//
+		//	http.ReadResponse(backendBuf, ...) 可能已经预读了 101 之后的
+		//	首个 WebSocket 帧; hijack 返回的 clientBuf 同样可能已缓冲了
+		//	客户端的数据. 直接 io.Copy(conn) 会丢掉这些字节, 表现为
+		//	首条消息丢失或帧解析失败.
 		done := make(chan struct{}, 2)
 		go func() {
-			io.Copy(backendConn, clientConn)
+			// 客户端 → 后端: 先冲掉 clientBuf 里已缓冲的数据.
+			io.Copy(backendConn, clientBuf)
 			done <- struct{}{}
 		}()
 		go func() {
-			io.Copy(clientConn, backendConn)
+			// 后端 → 客户端: 使用 backendBuf (保留已预读的帧).
+			io.Copy(clientConn, backendBuf)
 			done <- struct{}{}
 		}()
 		<-done

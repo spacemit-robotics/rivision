@@ -15,15 +15,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1814,7 +1818,11 @@ func (h *CameraHandlers) GetStream(c *gin.Context) {
 	if cam.NodeID != "" && h.registry != nil {
 		if w, err := h.registry.GetWorker(cam.NodeID); err == nil && w != nil {
 			proxyBase := h.hubExternalBase(c)
-			composeStreamURLs(&info, w, id, sourceURL, proxyBase)
+			// ★ 播放令牌绑定 (worker IP, 流 ID, 短期有效期).
+			//   K3 上由 nginx 的 auth_request 调 AuthorizeGo2rtcProxy 校验,
+			//   令牌为空时 nginx 会拒绝 (见 rivision-hub.conf).
+			playToken := h.SignPlaybackToken(w.IP, id)
+			composeStreamURLs(&info, w, id, sourceURL, proxyBase, playToken)
 		}
 	}
 
@@ -1838,6 +1846,188 @@ func ipToProxyPath(ip string) string {
 	return strings.ReplaceAll(ip, ".", "_")
 }
 
+// =============================================================================
+// /go2rtc 播放鉴权
+// =============================================================================
+
+// go2rtcPlayTokenPrefix 是播放令牌 payload 的前缀, 防止其它签名的字符串被复用.
+const go2rtcPlayTokenPrefix = "g2r1"
+
+// playbackTokenTTL 是播放令牌有效期.
+//
+// 不设太长: 令牌随 URL 出现在浏览器/日志中, 短期可限制泄漏影响;
+// 也不设太短: 播放页打开后 WebSocket 需要能持续握手.
+const playbackTokenTTL = 12 * time.Hour
+
+// go2rtcPlaybackPaths 是允许代理的 go2rtc 路径 (仅播放).
+//
+// 管理接口 (/api/config, /api/streams, /api/restart ...) 可以增删流、改配置,
+// 绝不能通过 Hub 反向代理对外开放.
+var go2rtcPlaybackPaths = map[string]bool{
+	"ws":               true, // 前端写法, nginx 会重写为 api/ws
+	"api/ws":           true,
+	"api/stream.mp4":   true,
+	"api/stream.flv":   true,
+	"api/stream.m3u8":  true,
+	"api/stream.mjpeg": true,
+	"api/frame.mp4":    true,
+}
+
+// SignPlaybackToken 签发 /go2rtc 播放令牌.
+//
+// 格式: g2r1.<worker_ip>.<stream_id>.<exp>.<sig>
+//
+//	sig = base64url(HMAC-SHA256(secret, "g2r1.<ip>.<stream>.<exp>"))
+//
+// nginx 的 auth_request 会调用 AuthorizeGo2rtcProxy 用同一密钥校验,
+// 因此令牌只能在指定 worker 上播放指定流, 且短期过期.
+//
+// 返回空串表示未配置密钥 (此时 nginx 侧一律拒绝, 见配置注释).
+func (h *CameraHandlers) SignPlaybackToken(workerIP, streamID string) string {
+	if h.cfg == nil || h.cfg.Auth.JWTSecret == "" {
+		return ""
+	}
+	exp := time.Now().Add(playbackTokenTTL).Unix()
+	payload := fmt.Sprintf("%s.%s.%s.%d", go2rtcPlayTokenPrefix, workerIP, streamID, exp)
+	mac := hmac.New(sha256.New, []byte(h.cfg.Auth.JWTSecret))
+	mac.Write([]byte(payload))
+	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// verifyPlaybackToken 校验令牌签名与有效期, 返回绑定到的 (worker IP, 流 ID).
+//
+// ★ 从右往左解析: worker IP 本身含 ".", 不能简单按 "." 全切.
+func (h *CameraHandlers) verifyPlaybackToken(token string) (workerIP, streamID string, err error) {
+	if h.cfg == nil || h.cfg.Auth.JWTSecret == "" {
+		return "", "", fmt.Errorf("hub has no JWT secret configured")
+	}
+	sigIdx := strings.LastIndex(token, ".")
+	if sigIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	sig, rest := token[sigIdx+1:], token[:sigIdx]
+	expIdx := strings.LastIndex(rest, ".")
+	if expIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	expStr, rest := rest[expIdx+1:], rest[:expIdx]
+	streamIdx := strings.LastIndex(rest, ".")
+	if streamIdx < 0 {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	streamID, rest = rest[streamIdx+1:], rest[:streamIdx]
+	prefixIdx := strings.Index(rest, ".")
+	if prefixIdx < 0 || rest[:prefixIdx] != go2rtcPlayTokenPrefix {
+		return "", "", fmt.Errorf("malformed token")
+	}
+	workerIP = rest[prefixIdx+1:]
+	if workerIP == "" || streamID == "" {
+		return "", "", fmt.Errorf("malformed token")
+	}
+
+	payload := rest + "." + streamID + "." + expStr
+	mac := hmac.New(sha256.New, []byte(h.cfg.Auth.JWTSecret))
+	mac.Write([]byte(payload))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		return "", "", fmt.Errorf("bad signature")
+	}
+
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return "", "", fmt.Errorf("bad expiry")
+	}
+	if time.Now().Unix() > exp {
+		return "", "", fmt.Errorf("token expired")
+	}
+	// 绑定到流: src 必须与令牌中的流一致, 否则令牌可被复用到同 worker 的其它流.
+	if streamID == "" {
+		return "", "", fmt.Errorf("token has no stream")
+	}
+	return workerIP, streamID, nil
+}
+
+// AuthorizeGo2rtcProxy 是 nginx auth_request 的子请求端点.
+//
+// nginx 在转发 /go2rtc/... 之前调用它 (见 config/rivision-hub.conf):
+//   - 200 ⇒ 放行
+//   - 其它状态码 ⇒ nginx 直接拒绝, 请求不会到达 worker 的 go2rtc
+//
+// 校验内容:
+//  1. 只允许播放类路径 (管理接口一律拒绝);
+//  2. 必须携带有效播放令牌 (签名 + 未过期);
+//  3. 上游 IP 必须是**已注册的 Worker**, 且与令牌绑定的 IP 一致;
+//  4. src 参数必须与令牌绑定的流一致.
+//
+// 这样即使客户端能直连 Hub 的 nginx, 也无法让它去访问任意地址 (SSRF),
+// 或读取 go2rtc 的管理接口.
+func (h *CameraHandlers) AuthorizeGo2rtcProxy(c *gin.Context) {
+	// 只接受本机 (nginx) 的调用: 该接口会暴露 "某 IP 是否已注册 Worker" 的信息.
+	if host, _, err := net.SplitHostPort(c.Request.RemoteAddr); err != nil || !isLoopbackHost(host) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	// nginx 通过 X-Original-URI 传原始请求行, 通过 X-Go2rtc-Path 传捕获的路径.
+	originalURI := c.GetHeader("X-Original-URI")
+	g2path := strings.TrimPrefix(c.GetHeader("X-Go2rtc-Path"), "/")
+	if originalURI == "" {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	u, err := url.ParseRequestURI(originalURI)
+	if err != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if !go2rtcPlaybackPaths[g2path] {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+
+	targetIP := c.GetHeader("X-Go2rtc-IP")
+	workerIP, streamID, err := h.verifyPlaybackToken(u.Query().Get("token"))
+	if err != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if targetIP != workerIP {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	// 上游必须是已注册的 Worker, 而不是任意主机.
+	if !h.isRegisteredWorkerIP(workerIP) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if src := u.Query().Get("src"); src != "" && src != streamID {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	c.AbortWithStatus(http.StatusOK)
+}
+
+// isRegisteredWorkerIP 判断该 IP 是否属于当前注册的 Worker.
+func (h *CameraHandlers) isRegisteredWorkerIP(ip string) bool {
+	if h.registry == nil {
+		return false
+	}
+	for _, w := range h.registry.ListWorkers() {
+		if w != nil && w.IP == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// isLoopbackHost 判断 host 是否为回环地址.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // composeStreamURLs 拼装浏览器可访问的视频流 URL.
 //
 // 所有流量通过 Hub nginx 代理:
@@ -1851,20 +2041,26 @@ func ipToProxyPath(ip string) string {
 // go2rtc API 路径:
 //   - WS:    /api/ws  (mse/ws 播放器连接)
 //   - HTTP:  /api/stream.mp4, /api/stream.flv, /api/stream.m3u8, /api/stream.mjpeg
-func composeStreamURLs(info *StreamInfo, w *worker.Worker, cameraID, sourceURL string, proxyBase string) {
+func composeStreamURLs(info *StreamInfo, w *worker.Worker, cameraID, sourceURL string, proxyBase string, playToken string) {
 	// FIX (2026-08-20): go2rtc stream key 直接使用 cameraID，不加 "stream-" 前缀。
 	// worker_app HandleReceive 中 StreamID = cameraID (req.CameraID)，
 	// 与 go2rtc 中注册的 stream key 一致。
 	streamID := cameraID
 	encoded := url.QueryEscape(streamID)
 	proxyHost := ipToProxyPath(w.IP) // 10.5.90.180 -> 10_5_90_180
+	// ★ 播放令牌: nginx 的 auth_request 会校验签名/有效期/worker IP/流 ID,
+	//   不再允许客户端自选上游地址 (SSRF) 或访问 go2rtc 管理接口.
+	tokenQuery := ""
+	if playToken != "" {
+		tokenQuery = "&token=" + url.QueryEscape(playToken)
+	}
 
 	streams := &StreamVariants{}
-	streams.WS = fmt.Sprintf("%s/go2rtc/%s/ws?src=%s", proxyBase, proxyHost, encoded)
-	streams.MP4 = fmt.Sprintf("%s/go2rtc/%s/api/stream.mp4?src=%s", proxyBase, proxyHost, encoded)
-	streams.FLV = fmt.Sprintf("%s/go2rtc/%s/api/stream.flv?src=%s", proxyBase, proxyHost, encoded)
-	streams.M3U8 = fmt.Sprintf("%s/go2rtc/%s/api/stream.m3u8?src=%s", proxyBase, proxyHost, encoded)
-	streams.MJPEG = fmt.Sprintf("%s/go2rtc/%s/api/stream.mjpeg?src=%s", proxyBase, proxyHost, encoded)
+	streams.WS = fmt.Sprintf("%s/go2rtc/%s/ws?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.MP4 = fmt.Sprintf("%s/go2rtc/%s/api/stream.mp4?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.FLV = fmt.Sprintf("%s/go2rtc/%s/api/stream.flv?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.M3U8 = fmt.Sprintf("%s/go2rtc/%s/api/stream.m3u8?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
+	streams.MJPEG = fmt.Sprintf("%s/go2rtc/%s/api/stream.mjpeg?src=%s%s", proxyBase, proxyHost, encoded, tokenQuery)
 	info.Streams = streams
 
 	// 顶层首选字段 (前端 VideoCard.vue / LiveView.vue 解析顺序)

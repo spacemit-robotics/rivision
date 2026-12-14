@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -587,6 +588,14 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	}
 	v1.GET("/camera-groups", s.authM.RequireAuth(), s.camH.ListGroups)
 
+	// go2rtc 播放鉴权 (nginx auth_request 的子请求).
+	//
+	// ★ 只应由 nginx 的内部 location 调用: 它来自本机 loopback, 并携带
+	//   X-Original-URI / X-Go2rtc-IP 等头. 这些头客户端也能伪造, 但缺少
+	//   有效播放令牌时同样会被拒; 这里再限定 loopback, 避免该接口被外部
+	//   当作探测 Worker 列表的手段.
+	v1.GET("/internal/go2rtc-auth", s.camH.AuthorizeGo2rtcProxy)
+
 	// Status
 	v1.POST("/status/report", s.h.StatusReport)
 
@@ -1063,13 +1072,21 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	}
 }
 
-// Start runs the HTTP listener in a goroutine. It returns nil immediately;
-// the actual server lifecycle is driven by the returned http.Server.
+// Start binds the HTTP listener and then serves it in a goroutine.
+//
+// ★ P1: 绑定必须同步完成. 之前直接 go ListenAndServe(), 端口被占用或地址无效
+// 时错误只落在后台协程的日志里, Start 仍返回 nil, cmd/hub 于是跳过启动失败
+// 分支继续等停止信号 —— systemd 显示服务在跑, 而 API 根本没监听.
 func (s *Server) Start(ctx context.Context) error {
 	s.logger.Info("starting HTTP API server", "addr", s.httpSrv.Addr)
+	ln, err := net.Listen("tcp", s.httpSrv.Addr)
+	if err != nil {
+		s.logger.Error("HTTP listen failed", "addr", s.httpSrv.Addr, "error", err)
+		return err
+	}
 	// ★ panic 护栏 (2026-10-30): 后台 goroutine 的 panic 会终止整个进程.
 	safe.Go(safe.Options{Logger: s.logger, Name: "http.listen"}, func() {
-		if err := s.httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			s.logger.Error("HTTP server error", "error", err)
 		}
 	})

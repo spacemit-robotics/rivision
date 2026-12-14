@@ -235,10 +235,19 @@ int main(int argc, char* argv[]) {
 
     /* Cleanup */
     LOG_INFO("[HUB-AI] Shutting down...");
+    /* ★ 先读重试耗尽标志: Destroy 之后 mgr 已释放.
+     * 重试耗尽时必须返回非零, 否则 Restart=on-failure 的 systemd 不会重启服务,
+     * 推理会永久不可用 (信号处理器只置停止标志, main 正常返回 0). */
+    LMG_BOOL restart_exhausted = LlamaServerManager_RestartExhausted(g_state.mgr);
     LlamaServerManager_Stop(g_state.mgr);
     LlamaServerManager_Destroy(g_state.mgr);
     CoreAllocator_Cleanup();
     Log_Cleanup();
 
+    if (restart_exhausted) {
+        LOG_ERROR("[HUB-AI] crash recovery exhausted; exiting with failure "
+                "so the service manager restarts it");
+        return 1;
+    }
     return 0;
 }

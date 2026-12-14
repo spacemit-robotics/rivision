@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -93,7 +94,7 @@ func NewServer(cfg *conf.Config, registry *worker.Registry, llmMgr llm.LLMManage
 
 	// Federated Search Engine - 构建 EngineOptions
 	searchOpts := []search.EngineOption{}
-	
+
 	// 初始化 Location → CameraIDs 映射表
 	if camDAO != nil {
 		searchOpts = append(searchOpts,
@@ -104,11 +105,11 @@ func NewServer(cfg *conf.Config, registry *worker.Registry, llmMgr llm.LLMManage
 
 	// 初始化提示词管理器
 	promptManager, err := search.NewPromptManager(search.PromptManagerConfig{
-		ConfigPath:     getPromptConfigPath(cfg),
+		ConfigPath:      getPromptConfigPath(cfg),
 		DefaultIndustry: "security",
-		HotReload:     true,
-		LoadBuiltIn:   true,
-		LLMClient:     llmMgr.Client(),
+		HotReload:       true,
+		LoadBuiltIn:     true,
+		LLMClient:       llmMgr.Client(),
 	})
 	if err != nil {
 		logger.Warn("failed to init prompt manager", "error", err)
@@ -119,7 +120,7 @@ func NewServer(cfg *conf.Config, registry *worker.Registry, llmMgr llm.LLMManage
 
 	// 创建 stats store 用于 QPS/Latency 统计
 	searchStats := newSearchStatsStoreWithDAO(searchHistoryDAO)
-	
+
 	// 添加搜索统计回调
 	searchOpts = append(searchOpts, search.StatsCallback(func(query string, latencyMs int64, resultCount int) {
 		searchStats.record(query, latencyMs, resultCount)
@@ -142,7 +143,7 @@ func NewServer(cfg *conf.Config, registry *worker.Registry, llmMgr llm.LLMManage
 		userDAO:   userDAO,
 		wsHub:     wsHub,
 		logger:    logger,
-		h: NewHandlers(cfg, registry, llmMgr, wsHub, alertDAO, camDAO, logger, searchEng, searchHistoryDAO, tracker),
+		h:         NewHandlers(cfg, registry, llmMgr, wsHub, alertDAO, camDAO, logger, searchEng, searchHistoryDAO, tracker),
 		// ★ P0-FIX: camH 注入 registry, 让 GetStream 能查到归属 worker 的真实端点
 		camH:      NewCameraHandlers(cfg, camDAO, registry),
 		modelH:    NewModelHandlers(cfg, modelDAO, registry),
@@ -438,12 +439,20 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 	v1.GET("/mcp/tools", s.agentH.HandleMCPTools)
 }
 
-// Start runs the HTTP listener in a goroutine. It returns nil immediately;
-// the actual server lifecycle is driven by the returned http.Server.
+// Start binds the HTTP listener and then serves it in a goroutine.
+//
+// ★ P1: 绑定必须同步完成. 之前直接 go ListenAndServe(), 端口被占用或地址无效
+// 时错误只落在后台协程的日志里, Start 仍返回 nil, cmd/hub 于是跳过启动失败
+// 分支继续等停止信号 —— systemd 显示服务在跑, 而 API 根本没监听.
 func (s *Server) Start(ctx context.Context) error {
 	s.logger.Info("starting HTTP API server", "addr", s.httpSrv.Addr)
+	ln, err := net.Listen("tcp", s.httpSrv.Addr)
+	if err != nil {
+		s.logger.Error("HTTP listen failed", "addr", s.httpSrv.Addr, "error", err)
+		return err
+	}
 	go func() {
-		if err := s.httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			s.logger.Error("HTTP server error", "error", err)
 		}
 	}()

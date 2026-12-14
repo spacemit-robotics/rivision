@@ -221,6 +221,16 @@ void LlamaServerManager_GetStats(LlamaServerManager* mgr,
                                 LMGS32* out_restart_count);
 
 /**
+ * Whether crash recovery gave up (consecutive crashes hit max_restart_attempts).
+ *
+ * The monitor thread sets this before terminating the process with SIGTERM.
+ * The signal handler only sets a stop flag, so main() would otherwise exit 0
+ * and systemd (Restart=on-failure) would not restart the service. Callers must
+ * return a non-zero exit code when this is TRUE.
+ */
+LMG_BOOL LlamaServerManager_RestartExhausted(LlamaServerManager* mgr);
+
+/**
  * Override the llama-server binary path before Start().
  * Empty path = auto-detect from well-known locations.
  * Must be called before Start() (has no effect otherwise).

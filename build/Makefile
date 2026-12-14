@@ -47,7 +47,20 @@ FIX_MTIME_CMDS := \
 # 用户可通过命令行覆盖:  make worker GO=/custom/path/go
 GO          := $(shell command -v go 2>/dev/null || which go 2>/dev/null || echo /usr/local/go/bin/go)
 GO_DIR      := $(shell dirname $(GO) 2>/dev/null)
-GO_MIN_VER  := 1.21
+# ★ 最低 Go 版本按构建目标取自各自的 go.mod, 而不是写死一个数.
+#
+#   背景: check-env 与 README 曾统一写 1.21, 但 Hub 的 go.mod 要求 1.23.0,
+#   Worker 要求 1.24.0. 在禁用工具链自动下载 (GOTOOLCHAIN=local) 或离线环境
+#   下, 环境检查会放行, 直到真正编译才报错.
+GO_MIN_VER_HUB    := 1.23
+GO_MIN_VER_WORKER := 1.24
+# 默认 (未指定目标时) 取两者较高值: 检查偏严不会误放行.
+GO_MIN_VER  ?= $(GO_MIN_VER_WORKER)
+
+# ★ 按顶层目标选择最低版本:
+#   worker 相关目标需要 1.24, hub 相关目标需要 1.23, 其它 (含无目标) 取较高值.
+GO_REQ_VER := $(if $(filter worker dist-worker,$(MAKECMDGOALS)),$(GO_MIN_VER_WORKER),\
+                $(if $(filter hub dist-hub,$(MAKECMDGOALS)),$(GO_MIN_VER_HUB),$(GO_MIN_VER)))
 
 export PATH := $(GO_DIR):$(PATH)
 export GOPROXY   := https://goproxy.cn,https://proxy.golang.org,direct
@@ -306,8 +319,14 @@ check-env: $(FIX_MTIME_DONE)
 		echo "  $(YELLOW)💡$(NC) 请检查: which go | ls /usr/local/go/bin/go /usr/bin/go"; \
 		echo "  $(YELLOW)💡$(NC) 或覆盖: make worker GO=/your/go/bin/go"; \
 		exit 1; \
+	elif [ $$(echo "$$GO_VER" | awk -F. '{printf "%d%03d", $$1, $$2}') -lt \
+	       $$(echo "$(GO_REQ_VER)" | awk -F. '{printf "%d%03d", $$1, $$2}') ]; then \
+		echo "  $(RED)❌$(NC) Go $$GO_VER 低于要求 $(GO_REQ_VER)"; \
+		echo "  $(YELLOW)💡$(NC) 该版本的来源是构建目标对应的 go.mod 声明"; \
+		echo "  $(YELLOW)💡$(NC) 请升级 Go, 或设置 GOTOOLCHAIN=auto 允许自动下载工具链"; \
+		exit 1; \
 	else \
-		echo "  $(GREEN)✅$(NC) Go $$GO_VER (要求 ≥ $(GO_MIN_VER))"; \
+		echo "  $(GREEN)✅$(NC) Go $$GO_VER (要求 ≥ $(strip $(GO_REQ_VER)))"; \
 	fi
 	@if command -v cmake >/dev/null 2>&1; then \
 		echo "  $(GREEN)✅$(NC) CMake $$(cmake --version | head -1)"; \

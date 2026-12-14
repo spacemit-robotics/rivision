@@ -486,6 +486,12 @@ struct LlamaServerManager {
     std::mutex      mu;
     std::condition_variable cv;
 
+    // ★ restart_exhausted: 连续崩溃达到上限, 监控线程已放弃恢复.
+    //   main 在清理完成后据此返回非零退出码, 让 systemd (Restart=on-failure)
+    //   真正重启服务. 仅靠 SIGTERM 不行: 信号处理器只置停止标志,
+    //   main 正常返回 0, 服务反而不会被重启.
+    bool            restart_exhausted = false;
+
     LMGS64             start_time_ms = 0;
     LMGS32             restart_count = 0;
     time_t          last_crash_time = 0;
@@ -583,6 +589,12 @@ void LlamaServerManager_GetStats(LlamaServerManager* mgr,
     std::lock_guard<std::mutex> lock(mgr->mu);
     if (out_uptime_ms) *out_uptime_ms = getCurrentTimeMs() - mgr->start_time_ms;
     if (out_restart_count) *out_restart_count = mgr->restart_count;
+}
+
+LMG_BOOL LlamaServerManager_RestartExhausted(LlamaServerManager* mgr) {
+    if (!mgr) return FALSE;
+    std::lock_guard<std::mutex> lock(mgr->mu);
+    return mgr->restart_exhausted ? TRUE : FALSE;
 }
 
 /*==============================================================================
@@ -810,6 +822,9 @@ static void monitorThreadFunc(LlamaServerManager* mgr) {
                     LOG_ERROR("exceeded max_restart_attempts=%d in %ds; "
                             "giving up and exiting so outer supervisor restarts",
                             max_attempts, CRASH_WINDOW_SEC);
+                    // ★ 标记重试耗尽: main 清理后必须返回非零, 否则
+                    //   rivision-hub-ai.service (Restart=on-failure) 不会重启.
+                    mgr->restart_exhausted = true;
                     kill(getpid(), SIGTERM);
                     return;
                 }

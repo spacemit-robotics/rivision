@@ -138,8 +138,8 @@ rivision/
 
 ### 前置依赖
 
-- **K3 开发/部署机**：SpacemiT AI SDK（llama.cpp / ONNX Runtime）、Go 1.21+、CMake 3.16+、GCC 10+
-- **x86_64 开发机**：Go 1.21+、CMake 3.16+、GCC 10+
+- **K3 开发/部署机**：SpacemiT AI SDK（llama.cpp / ONNX Runtime）、Go 1.24+（Worker 要求 1.24，Hub 1.23）、CMake 3.16+、GCC 10+
+- **x86_64 开发机**：Go 1.24+（Hub 1.23）、CMake 3.16+、GCC 10+
 - **通用**：Git、curl、systemd
 
 ### 1. 克隆仓库（含 submodule）

@@ -139,8 +139,8 @@ rivision/
 
 ### Prerequisites
 
-- **K3 dev/deploy machine**: SpacemiT AI SDK (llama.cpp / ONNX Runtime), Go 1.21+, CMake 3.16+, GCC 10+
-- **x86_64 dev machine**: Go 1.21+, CMake 3.16+, GCC 10+
+- **K3 dev/deploy machine**: SpacemiT AI SDK (llama.cpp / ONNX Runtime), Go 1.24+ (Worker needs 1.24, Hub 1.23), CMake 3.16+, GCC 10+
+- **x86_64 dev machine**: Go 1.24+ (Hub 1.23), CMake 3.16+, GCC 10+
 - **General**: Git, curl, systemd
 
 ### 1. Clone the repository (with submodules)
