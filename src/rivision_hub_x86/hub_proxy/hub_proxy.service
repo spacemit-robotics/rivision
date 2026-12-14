@@ -1,0 +1,29 @@
+[Unit]
+Description=Rivision Hub Reverse Proxy (port 8280)
+Documentation=https://rivision.local
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/rivision/hub_proxy
+ExecStart=/opt/rivision/hub_proxy/bin/hub_proxy -listen :8280 -hub http://127.0.0.1:9280 -hub-ws ws://127.0.0.1:9280
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hub_proxy
+
+# 资源限制
+LimitNOFILE=65536
+LimitNPROC=65536
+
+# 安全（可选）
+# NoNewPrivileges=true
+# ProtectSystem=full
+# ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

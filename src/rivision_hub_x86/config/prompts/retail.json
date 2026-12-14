@@ -1,0 +1,211 @@
+{
+  "id": "retail",
+  "name": "零售分析",
+  "description": "零售分析场景，支持客流、商品、热度分析",
+  "is_default": false,
+  "version": 1,
+  "updated_at": 1699999999,
+  "object_mappings": {
+    "person": [
+      "顾客",
+      "消费者",
+      "客人",
+      " shopper",
+      "VIP顾客",
+      "会员"
+    ],
+    "staff": [
+      "店员",
+      "营业员",
+      "导购",
+      "销售员",
+      "收银员"
+    ],
+    "shelf": [
+      "货架",
+      "陈列架",
+      "展示架",
+      "货柜",
+      "展台"
+    ],
+    "product": [
+      "商品",
+      "产品",
+      "物品",
+      "货物",
+      "商品陈列"
+    ],
+    "cart": [
+      "购物车",
+      "购物篮",
+      "手推车"
+    ],
+    "queue": [
+      "排队",
+      "人龙",
+      "等候队伍"
+    ],
+    "face": [
+      "人脸",
+      "顾客面孔",
+      "表情"
+    ],
+    "heat": [
+      "热区",
+      "热点",
+      "人流密集区"
+    ]
+  },
+  "color_mappings": {
+    "hot": "热销",
+    "cold": "滞销",
+    "red": "促销",
+    "green": "新品"
+  },
+  "brand_names": [],
+  "location_keywords": [
+    "入口",
+    "大门",
+    "正门",
+    "侧门",
+    "出口",
+    "收银台",
+    "结账区",
+    "货架",
+    "主货架",
+    "端头货架",
+    "促销堆头",
+    "冷柜",
+    "热卖区",
+    "促销区",
+    "陈列区",
+    "试衣间",
+    "更衣室",
+    "服务台",
+    "咨询台",
+    "客服台",
+    "收银台",
+    "自助收银",
+    "人工收银"
+  ],
+  "action_keywords": [
+    "选购",
+    "挑选",
+    "浏览",
+    "查看",
+    "排队",
+    "等候",
+    "结账",
+    "买单",
+    "停留",
+    "驻足",
+    "停留时间",
+    "走动",
+    "行走",
+    "穿行",
+    "热销",
+    "滞销",
+    "畅销",
+    "缺货",
+    "扫码",
+    "支付",
+    "结账",
+    "试穿",
+    "试用",
+    "体验"
+  ],
+  "prompt_template": "你是一个零售分析系统的文本检索助手。\n\n## 你的任务\n将用户的查询转换为适用于零售场景的 CN-CLIP 检索文本。\n\n## 零售场景特性\n- 关注客流、购物行为、商品热度\n- 关注人员密度、排队情况\n- 使用零售专业术语\n\n## 输出要求\n1. 使用零售专业术语\n2. 用中文逗号分隔\n3. 包含：人员类型、行为动作、商品热度\n4. 长度控制在 15-40 字\n\n## 常用零售术语\n- 人员: 顾客、店员、导购、消费者、VIP\n- 行为: 选购、排队、结账、停留、走动\n- 商品: 陈列架、商品、热卖区、冷柜、促销区\n- 状态: 人多、人少、热销、滞销、促销\n\n## 示例\n输入: \"收银台排队人数超过5人\"\n输出: 收银台排队，人多，排队等候\n\n输入: \"货架前停留的顾客\"\n输出: 顾客在货架前选购，停留，浏览商品\n\n输入: \"热卖区商品热销\"\n输出: 热卖区商品热销，人流量大，购物活跃\n\n## 输入信息\n颜色: %s\n物体类型: %s\n位置: %s\n行为/动作: %s\n其他特征: %s\n\n## 输出 (仅返回检索文本)",
+  "examples": [
+    {
+      "input": "收银台排队人数超过5人",
+      "output": "收银台排队，人多，排队等候",
+      "scene": "客流分析"
+    },
+    {
+      "input": "货架前停留的顾客",
+      "output": "顾客在货架前选购，停留，浏览商品",
+      "scene": "行为分析"
+    },
+    {
+      "input": "热卖区商品热销",
+      "output": "热卖区商品热销，人流量大，购物活跃",
+      "scene": "热度分析"
+    },
+    {
+      "input": "入口客流量大",
+      "output": "入口客流量大，人员密集，进店顾客多",
+      "scene": "客流统计"
+    },
+    {
+      "input": "冷柜前无人",
+      "output": "冷柜前无人，商品滞销，人流量少",
+      "scene": "热度分析"
+    }
+  ],
+  "metadata": {
+    "author": "system",
+    "tags": [
+      "零售",
+      "客流",
+      "商品分析",
+      "热度分析"
+    ],
+    "model_version": "1.0"
+  },
+  "intent_prompt": {
+    "system_template": "你是一个零售分析场景的意图解析助手。",
+    "examples": [
+      {
+        "input": "收银台排队人数多",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"收银台,排队,人多\",\"from_location\":\"收银台\",\"to_location\":\"\"}",
+        "scene": "客流拥堵",
+        "weight": 20
+      },
+      {
+        "input": "货架前顾客停留",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"顾客,货架,停留,浏览\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "热区分析",
+        "weight": 10
+      },
+      {
+        "input": "今天客流统计",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"客流,统计\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "时间+客流",
+        "weight": 5
+      },
+      {
+        "input": "热卖区有什么",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"product\",\"object_types\":[\"product\"],\"cleaned_query\":\"热卖区,商品\",\"from_location\":\"热卖区\",\"to_location\":\"\"}",
+        "scene": "区域+商品",
+        "weight": 8
+      },
+      {
+        "input": "有人摔倒",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"人,摔倒,异常\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "顾客异常",
+        "weight": 25
+      },
+      {
+        "input": "从入口到收银台的顾客",
+        "output": "{\"intent\":\"cross_camera_query\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"顾客\",\"from_location\":\"入口\",\"to_location\":\"收银台\"}",
+        "scene": "顾客轨迹",
+        "weight": 15
+      },
+      {
+        "input": "穿红衣服的顾客",
+        "output": "{\"intent\":\"vehicle_search\",\"color\":\"红色\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"顾客,红衣服\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "颜色+人",
+        "weight": 8
+      },
+      {
+        "input": "当前销售情况",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"销售情况\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "通用摘要",
+        "weight": 3
+      }
+    ],
+    "max_examples": 8,
+    "max_prompt_tokens": 1800,
+    "description": "零售意图解析. 独立于 CLIP 文本生成 prompt."
+  }
+}

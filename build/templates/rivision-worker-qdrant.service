@@ -1,0 +1,121 @@
+# =============================================================================
+# Qdrant systemd Unit for rivision-worker-v3
+# =============================================================================
+# 数据持久化按 FHS (Filesystem Hierarchy Standard) + 生命周期分层:
+#
+# ┌─ 静态/只读 (升级路径, 安全覆盖) ──────────────────────────────────┐
+# │ /opt/rivision/rivision-worker/                                  │
+# │   bin/qdrant                  ← 二进制 (静态, prebuilt RISC-V64)│
+# │   config/qdrant.yaml          ← 主配置 (升级时随安装包覆盖)     │
+# │                              ← 与 worker_app.yaml 一致生命周期  │
+# │                              ← 备份策略: 包含在系统镜像里       │
+# └────────────────────────────────────────────────────────────────┘
+#
+# ┌─ 持久数据 (需备份, 谨慎 rm -rf) ──────────────────────────────────┐
+# │ /var/lib/rivision/qdrant/                                       │
+# │   storage/        ← 向量 + payload (热数据)                     │
+# │                    备份策略: 每周全量 + 每日增量 (lvm snapshot) │
+# │                    占 90% 磁盘, 是 qdrant 唯一不可重建的关键数据 │
+# │   archive/        ← 冷向量归档                                  │
+# │                    备份策略: 每月一次, gzip 压缩                │
+# └────────────────────────────────────────────────────────────────┘
+#
+# ┌─ 缓存/快照 (可重建, rm -rf 安全) ──────────────────────────────────┐
+# │ /var/cache/rivision/qdrant/                                     │
+# │   snapshots/      ← 快照存储 (导出/恢复用, 非关键)              │
+# │                    备份策略: 不备份                              │
+# │                    容量控制: keep last N=5, 超出自动淘汰         │
+# │   tmp/            ← 临时文件 (optimizer scratch, XOR 重建)        │
+# │                    备份策略: 不备份, 重启可清                    │
+# └────────────────────────────────────────────────────────────────┘
+#
+# ┌─ 日志 (独立轮转) ───────────────────────────────────────────────┐
+# │ /var/log/rivision/qdrant/                                       │
+# │   qdrant.log      ← on-disk log (绕过 systemd journal 容量)     │
+# │                    备份策略: logrotate 压缩保留 7 天             │
+# │                    journal 重启即丢, 这层必须独立                │
+# └────────────────────────────────────────────────────────────────┘
+#
+# ┌─ 运行时 (重启即清) ─────────────────────────────────────────────┐
+# │ /run/rivision/qdrant/                                           │
+# │   (systemd RuntimeDirectory=rivision 下, qdrant 不单独占)       │
+# │   PID/锁文件由 systemd 自身管理 (在 /run/rivision/)             │
+# └────────────────────────────────────────────────────────────────┘
+#
+# CLI 参数说明 (qdrant 1.16+):
+#   --config-path <PATH>      YAML 配置路径 (本例: __INSTALL_DIR__/config/qdrant.yaml)
+#   --uri <URI>              本节点 URI (cluster 模式必填, 单节点填 127.0.0.1)
+#   --disable-telemetry      关闭匿名统计上报
+#
+# gRPC 端口 (6334) 已在 config.yaml 中关闭 (单节点只用 REST :6333)
+# =============================================================================
+
+[Unit]
+Description=RiVision Worker-v3 Qdrant - Vector Database (CLIP embeddings)
+Documentation=https://qdrant.tech/documentation/
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+# qdrant 是 worker_app 向量搜索/写入依赖：
+#   - worker_app 内 vector.Manager 通过 127.0.0.1:6333 REST 写入 CLIP embeddings
+#   - search.Engine 在 type=vector/hybrid 时通过 127.0.0.1:6333 top-k 检索
+# 独立 service：故障隔离（qdrant 挂掉不影响 worker_app 主体进程）
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=/var/lib/rivision/qdrant
+
+# 声明 qdrant 需要写访问的目录（defense-in-depth）
+# systemd 会自动 mkdir 不存在的目录, 并确保容器/只读 rootfs 场景下
+# 只授予这些路径写权限 (/opt 其余路径隐式只读)
+# 注意: /run/rivision 由 RuntimeDirectory=rivision 自动管理
+ReadWritePaths=/var/lib/rivision/qdrant/storage
+ReadWritePaths=/var/lib/rivision/qdrant/archive
+ReadWritePaths=/var/cache/rivision/qdrant/snapshots
+ReadWritePaths=/var/cache/rivision/qdrant/tmp
+ReadWritePaths=/var/log/rivision/qdrant
+
+# 运行时目录：systemd 自动创建 /run/rivision 并 chown 给本 User
+# 三个 service (worker_app/worker_ai/qdrant) 都用 RuntimeDirectory=rivision
+# - systemd 共享路径, 但 qdrant 在此目录下不写文件 (无 socket)
+# - 真正需要 /run 的是 worker_ai.sock (worker_app 通过它和 worker_ai 通信)
+RuntimeDirectory=rivision
+RuntimeDirectoryMode=0755
+
+# 主配置：在 /opt 静态目录里，与 worker_app.yaml 同样的升级生命周期
+#   install-worker.sh 强制刷新 → 与二进制一起更新
+#   storage_path / snapshots_path 在 qdrant.yaml 中分别指向 /var/lib 和 /var/cache
+ExecStart=__INSTALL_DIR__/bin/qdrant \
+    --config-path __INSTALL_DIR__/config/qdrant.yaml \
+    --uri http://127.0.0.1:6333 \
+    --disable-telemetry
+
+Restart=on-failure
+RestartSec=5s
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rivision-worker-qdrant
+
+# 资源限制：
+#   qdrant 内存峰值取决于 collection 数量 × 容量 × HNSW 索引开销
+#   - 1k 点 × 512 dim × 4B ≈ 2 MB payload + ~6 MB HNSW
+#   - 100k 点 ≈ 200 MB payload + ~600 MB HNSW
+#   默认 1G 满足中小规模；运维按需（可在 systemd drop-in 中覆盖）
+MemoryMax=1G
+TasksMax=4096
+
+# 文件描述符（qdrant 官方建议 ≥65536）
+LimitNOFILE=65536
+LimitNPROC=65535
+
+# 优雅关闭：SIGTERM 让 qdrant flush WAL + 关闭端口
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+SendSIGKILL=yes
+
+[Install]
+WantedBy=multi-user.target

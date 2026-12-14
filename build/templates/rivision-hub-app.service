@@ -1,0 +1,44 @@
+[Unit]
+Description=RiVision Hub App v3 - Central Management Server (API + Business Logic)
+Documentation=https://github.com/rivision/rivision
+After=network.target rivision-hub-ai.service
+Wants=rivision-hub-ai.service
+
+# hub_app is the business logic layer (Go). It talks to hub_ai via HTTP API.
+# hub_ai (llama-server supervisor) is managed by systemd directly.
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__INSTALL_DIR__
+
+# hub_app v3 通过 --config 参数加载 config/hub_app.toml (TOML 格式)
+ExecStart=__INSTALL_DIR__/bin/hub_app --config __INSTALL_DIR__/config/hub_app.toml
+
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+
+# 文件描述符限制
+LimitNOFILE=65535
+LimitNPROC=65535
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rivision-hub-app
+
+# 环境变量 - hub_app 通过 HTTP 调用 hub_ai (llama-server)
+# hub_ai 的地址由 hub_app.toml 的 [llm] section 配置 (默认 http://127.0.0.1:9090)
+Environment="LD_LIBRARY_PATH=__INSTALL_DIR__/lib:$LD_LIBRARY_PATH"
+
+# 安全加固
+NoNewPrivileges=false
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=__INSTALL_DIR__/logs __INSTALL_DIR__/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,57 @@
+# RiVision OWL 本地测试配置
+
+[Server]
+  Debug = true
+  RTMPSecret = '123'
+  Username = 'admin'
+  Password = 'admin'
+
+  [Server.AI]
+    Disabled = true
+    RetainDays = 0
+
+  [Server.HTTP]
+    Port = 15123
+    Timeout = '1m0s'
+    JwtSecret = ''
+
+    [Server.HTTP.PProf]
+      Enabled = false
+      AccessIps = ['127.0.0.1']
+
+  [Server.Recording]
+    Disabled = true
+    StorageDir = './recordings'
+    RetainDays = 3
+    DiskUsageThreshold = 95.0
+    SegmentSeconds = 10
+
+[Data]
+  [Data.Database]
+    Dsn = './data.db'
+    MaxIdleConns = 10
+    MaxOpenConns = 50
+    ConnMaxLifetime = '6h0m0s'
+    SlowThreshold = '200ms'
+
+[Log]
+  Dir = './logs'
+  Level = 'debug'
+  MaxAge = '168h0m0s'
+  RotationTime = '12h0m0s'
+  RotationSize = 50
+
+[Sip]
+  Port = 15060
+  ID = '34020000002000000001'
+  Password = ''
+  Host = ''
+
+[Media]
+  IP = '127.0.0.1'
+  HTTPPort = 8220
+  Secret = 'eMkolBseFWMPJ8LgmRX2AVveRVtyZ0eN'
+  Type = 'zlm'
+  WebHookIP = '127.0.0.1'
+  RTPPortRange = '20000-20100'
+  SDPIP = '127.0.0.1'

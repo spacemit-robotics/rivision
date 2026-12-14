@@ -1,0 +1,22 @@
+# 构建产物
+bin/
+
+# 运行时目录
+logs/
+data/
+recordings/
+.pids/
+*.db
+
+# 运行时日志
+config/owl/logs/
+
+# 大文件 (视频)
+mp4path/
+
+# 子项目构建
+simple-rtsp-server/build/
+
+# 第三方库的嵌套 .git (防止子仓库问题)
+onvif-go/.git
+simple-rtsp-server/.git

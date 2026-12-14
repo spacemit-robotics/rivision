@@ -1,0 +1,47 @@
+# hub_ai configuration for x86_64
+# =============================================================================
+# 说明:
+#   - 本配置适配 x86_64 架构运行
+#   - SpacemiT 特定功能 (TCM, NPU 核心亲和性) 已禁用
+#   - llama-server 使用 third_party/llama.cpp/build/bin/llama-server (x86_64)
+# =============================================================================
+
+llama_server_port: 9090
+log_level: debug
+
+# TCM (Tightly-Coupled Memory) - SpacemiT K3 特有功能
+# x86_64 上此功能无效，禁用以避免不必要的错误
+tcm:
+  auto_clear: false
+  detect_window_sec: 30
+  clear_timeout_ms: 5000
+  smi_path: ""  # x86_64 上 spacemit-tcm-smi 不存在
+
+model:
+  enable: true
+  # 模型路径: 相对于 hub_ai 启动目录
+  model_path: ./models/llm/Qwen3-0.6B-Q8_0.gguf
+  threads: 8
+  context_length: 4096
+  parallel: 1
+  batch_size: 512
+  temperature: 0.7
+  max_tokens: 512
+  top_p: 0.9
+  # NPU 核心亲和性: SpacemiT K3 特有
+  # x86_64 上此参数无效，llama-server 会自动使用 CPU 线程
+  npu_cores: ""
+
+startup_timeout_ms: 120000
+health_check_ms: 5000
+max_restart_attempts: 3
+timeout_ms: 30000
+
+# llama-server 二进制路径
+# 相对于 hub_ai 启动目录
+# 在分发包中，llama-server 在 ./llama-bin/ 目录
+binary_path: ./llama-bin/llama-server
+
+# LD_LIBRARY_PATH: 包含 llama.cpp 的动态库
+# 运行时由启动脚本设置
+# ld_library_path: ./llama-bin

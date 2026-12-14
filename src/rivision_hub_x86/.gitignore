@@ -1,0 +1,34 @@
+# ============================================================
+# rivision_hub_x86 .gitignore
+# ============================================================
+
+# LLM 模型权重 (大文件, 不入库)
+models/llm/*.gguf
+models/llm/*.bin
+
+# llama.cpp 构建产物 (本地编译, 需各机重新 build)
+# 注: spdlog / stb 等 vendored 头文件库在 根 .gitignore 中由 src/**/third_party/ 排除,
+#     部署时由 build/Makefile 提供的 setup-deps.sh 拉取
+hub_ai/third_party/llama.cpp/build/
+hub_ai/third_party/llama.cpp/bin/
+
+# Go / Python 通用
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+*~
+
+# 运行时数据 / 日志
+data/*.db
+data/*.db-*
+logs/
+*.log

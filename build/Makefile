@@ -1,479 +1,807 @@
 # ============================================================
-# RiVision K3 Deploy - Top-level Build System
-# 统一构建组件: rivision_cli, rivision_gateway, rivision_embed, rivision_owl, rivision_node
+# rivision Build System
+#
+# 用法:  cd build && make <target>
+#        make help    # 查看全部目标
 # ============================================================
 
-# 默认目标: release (K3 RISC-V)
-.DEFAULT_GOAL := release
+.DEFAULT_GOAL := help
 
-# === 变量定义 ===
-# VERSION 优先级: 1) 命令行指定 2) 环境变量 3) VERSION 文件 4) git tag 5) 默认值
-# 用法示例:
-#   make release VERSION=v1.0.0              # 手动指定版本
-#   VERSION=v1.0.0 make release              # 环境变量指定
-#   echo "1.0.0" > ../VERSION                # 修改 VERSION 文件
-VERSION ?= $(shell cat ../VERSION 2>/dev/null || git describe --tags --always 2>/dev/null || echo "1.0.0")
-TIMESTAMP := $(shell date +%Y%m%d-%H%M%S)
+# ============================================================
+# 0. 元信息 (用 := 即时求值; ?= 允许外部覆盖)
+# ============================================================
+VERSION    ?= $(shell cat ../VERSION 2>/dev/null \
+                || git describe --tags --always 2>/dev/null \
+                || echo "1.0.0")
+TIMESTAMP  := $(shell date +%Y%m%d-%H%M%S)
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 GIT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
-NODE_PROFILE ?= riscv_b
+BUILD_USER := $(shell whoami)
+BUILD_HOST := $(shell hostname -s 2>/dev/null || echo "unknown")
 
-# PACKAGE 控制打包内容:
-#   all       - host + node (完整包，默认)
-#   host      - cli, gateway, embed, owl (主机端)
-#   node      - 完整 node (yolo + llama)
-#   node_llama - 仅 llama (VLM 图像描述)
-#   node_yolo  - 仅 yolo (目标检测)
-#   node_all   - 同时打包 3 种 node 变体
-PACKAGE ?= all
+# ============================================================
+# 0.5 修复源文件的未来 mtime (时钟漂移修复)
+# ------------------------------------------------------------
+# 背景: 用户通过 rsync / scp / 其它同步工具把源码从时钟超前的环境
+#       (如 node3, 时钟比本机快数年) 拉到本地时, 部分文件的 mtime 被
+#       保留为源端的"当前时间", 比本机时间超前 → 触发
+#       "Warning: File 'xxx' has modification time N s in the future"
+#       并可能导致 cmake 增量依赖判断异常。
+#
+# 策略: 每次 make 启动时, 扫描 src_dir 下所有文件, 凡 mtime 超过本机
+#       当前时间的, 强制 touch 到本机当前时间。仅一次, 不递归触发。
+# ============================================================
+FIX_MTIME_DONE := $(CURDIR)/.fix-mtime.stamp
+FIX_MTIME_CMDS := \
+    find $(SRC_DIR) $(CURDIR) $(WORKER_THIRD_PARTY) $(HUB_THIRD_PARTY) \
+        \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.go' \
+           -o -name '*.yaml' -o -name '*.toml' -o -name '*.sh' \
+           -o -name '*.txt' -o -name '*.json' -o -name 'Makefile' \
+           -o -name 'CMakeLists.txt' \) \
+        -type f -newermt "@$(TIMESTAMP)" -exec touch {} + 2>/dev/null || true
 
-SRC_DIR := ../src
-DIST_BASE := ../dist
-CURDIR := $(shell pwd)
+# ============================================================
+# 1. 通用工具链
+# ============================================================
+# 自动探测 Go 路径: 优先 PATH 中的 go, 回退到常见安装位置
+# 用户可通过命令行覆盖:  make worker GO=/custom/path/go
+GO          := $(shell command -v go 2>/dev/null || which go 2>/dev/null || echo /usr/local/go/bin/go)
+GO_DIR      := $(shell dirname $(GO) 2>/dev/null)
+GO_MIN_VER  := 1.21
 
-# === Go 环境统一配置 ===
-# 所有子项目继承此设置，子项目 Makefile 不再单独设置
-GO_MIN_VERSION := 1.25.0
-export GOPROXY := https://goproxy.cn,https://proxy.golang.org,direct
+export PATH := $(GO_DIR):$(PATH)
+export GOPROXY   := https://goproxy.cn,https://proxy.golang.org,direct
 export GONOSUMDB := *
+export GOFLAGS   := -mod=mod
 
-# === .PHONY 声明 (集中管理) ===
-.PHONY: help clean check-env check-go
-.PHONY: release
-.PHONY: cli cli-web cli-web-build
-.PHONY: embed
-.PHONY: gateway
-.PHONY: node node-llama node-yolo
-.PHONY: yolo-server
-.PHONY: owl owl-sim owl-gb28181-sim owl-onvif-sim owl-web check-zlm zlm
+GOOS        ?= $(shell $(GO) env GOOS 2>/dev/null || echo linux)
+GOARCH      ?= $(shell $(GO) env GOARCH 2>/dev/null || echo amd64)
+GOARM       ?= $(shell $(GO) env GOARM 2>/dev/null || echo 7)
+CGO_ENABLED ?= 1
+CMAKE_BUILD_TYPE ?= Release
 
-# ============================================================
-# 环境预检 (check-env)
-# 检查构建和运行所需的全部依赖
-# ============================================================
-check-env:
-	@echo "🔍 检查构建环境..."
-	@echo ""
-	@ERRORS=0; \
-	echo "  --- 构建工具 ---"; \
-	command -v go >/dev/null 2>&1 && { \
-		GO_VER=$$(go version | grep -oP 'go\K[0-9]+\.[0-9]+(\.[0-9]+)?'); \
-		REQ="$(GO_MIN_VERSION)"; \
-		if [ "$$(printf '%s\n' "$$REQ" "$$GO_VER" | sort -V | head -1)" != "$$REQ" ]; then \
-			echo "  ❌ Go 版本过低: $$GO_VER (需要 >= $$REQ)"; \
-			echo "     升级: https://mirrors.aliyun.com/golang/"; \
-			ERRORS=$$((ERRORS+1)); \
-		else \
-			echo "  ✅ Go $$GO_VER (>= $$REQ)"; \
-		fi; \
-	} || { echo "  ❌ Go 未安装 — https://mirrors.aliyun.com/golang/"; ERRORS=$$((ERRORS+1)); }; \
-	command -v cmake >/dev/null 2>&1 && { \
-		CMAKE_VER=$$(cmake --version | head -1 | grep -oP '[0-9]+\.[0-9]+\.[0-9]+'); \
-		echo "  ✅ cmake $$CMAKE_VER"; \
-	} || { echo "  ❌ cmake 未安装 (ZLMediaKit 编译需要) — sudo apt install cmake"; ERRORS=$$((ERRORS+1)); }; \
-	command -v gcc >/dev/null 2>&1 && { \
-		GCC_VER=$$(gcc -dumpversion); \
-		echo "  ✅ gcc $$GCC_VER"; \
-	} || { echo "  ❌ gcc 未安装 (ZLMediaKit/yolo-server 编译需要) — sudo apt install build-essential"; ERRORS=$$((ERRORS+1)); }; \
-	command -v node >/dev/null 2>&1 && { \
-		NODE_VER=$$(node --version); \
-		echo "  ✅ Node.js $$NODE_VER"; \
-	} || { echo "  ⚠️  Node.js 未安装 (Web 前端构建需要)"; }; \
-	echo ""; \
-	echo "  --- 运行时依赖 (必须为 SpaceMIT 定制版) ---"; \
-	if dpkg -s spacemit-onnxruntime >/dev/null 2>&1; then \
-		ORT_VER=$$(dpkg -s spacemit-onnxruntime | grep '^Version:' | awk '{print $$2}'); \
-		echo "  ✅ spacemit-onnxruntime $$ORT_VER (SpacemiT EP 硬件加速)"; \
-	elif dpkg -s libonnxruntime1.23 >/dev/null 2>&1 || ls /usr/lib/libonnxruntime.so* >/dev/null 2>&1; then \
-		echo "  ❌ 检测到上游 ONNX Runtime (无 SpacemiT 硬件加速)"; \
-		echo "     必须替换为: sudo apt install spacemit-onnxruntime"; \
-		ERRORS=$$((ERRORS+1)); \
-	else \
-		echo "  ❌ ONNX Runtime 未安装 (embed/yolo-server 运行需要)"; \
-		echo "     安装: sudo apt install spacemit-onnxruntime"; \
-		ERRORS=$$((ERRORS+1)); \
-	fi; \
-	if dpkg -s llama.cpp-tools-spacemit >/dev/null 2>&1; then \
-		LLAMA_VER=$$(dpkg -s llama.cpp-tools-spacemit | grep '^Version:' | awk '{print $$2}'); \
-		echo "  ✅ llama.cpp-tools-spacemit $$LLAMA_VER (SpacemiT 硬件加速)"; \
-	elif dpkg -s llama.cpp-tools >/dev/null 2>&1; then \
-		LLAMA_VER=$$(dpkg -s llama.cpp-tools | grep '^Version:' | awk '{print $$2}'); \
-		echo "  ❌ 检测到上游 llama.cpp-tools $$LLAMA_VER (无 SpacemiT 硬件加速)"; \
-		echo "     必须替换为: sudo apt install llama.cpp-tools-spacemit"; \
-		ERRORS=$$((ERRORS+1)); \
-	elif command -v llama-server >/dev/null 2>&1; then \
-		echo "  ❌ 检测到手动安装的 llama-server (必须使用 spacemit 包)"; \
-		echo "     安装: sudo apt install llama.cpp-tools-spacemit"; \
-		ERRORS=$$((ERRORS+1)); \
-	else \
-		echo "  ❌ llama-server 未安装 (VLM 推理节点需要)"; \
-		echo "     安装: sudo apt install llama.cpp-tools-spacemit"; \
-		ERRORS=$$((ERRORS+1)); \
-	fi; \
-	echo ""; \
-	echo "  --- 网络 ---"; \
-	echo "  GOPROXY: $${GOPROXY}"; \
-	PROXY_URL=$$(echo "$${GOPROXY}" | cut -d, -f1); \
-	if curl -sf --connect-timeout 5 "$$PROXY_URL" >/dev/null 2>&1; then \
-		echo "  ✅ Go proxy 可达 ($$PROXY_URL)"; \
-	else \
-		echo "  ⚠️  Go proxy ($$PROXY_URL) 不可达，将尝试备用源"; \
-	fi; \
-	echo ""; \
-	if [ $$ERRORS -gt 0 ]; then \
-		echo "  ❌ 发现 $$ERRORS 个必要依赖缺失，请先安装后再构建"; \
-		echo "     运行 ./scripts/setup-env.sh 可自动安装"; \
-		exit 1; \
-	fi; \
-	echo "  ✅ 环境检查通过"
-	@echo ""
+TARGET_ARCH ?= riscv64
+# x86_64 友好的目标列表 (允许在 x86_64 主机上运行)
+X86_ALLOWED_TARGETS := help clean clean-all clean-hub clean-worker clean-hub_x64 clean-hub_x86 fix-mtime
+X86_ALLOWED_TARGETS += hub_x64 hub_x64_app hub_x64_ai dist-hub_x64 llama-server-x64
+ifeq ($(CROSS_COMPILE),)
+    ifneq ($(GOARCH),$(TARGET_ARCH))
+        ifeq ($(shell uname -m),x86_64)
+            # 仅在用户尝试编译时拒绝, 维护类目标和 hub_x64 系列目标放行
+            MAKECMDGOALS ?=
+            X86_ALLOWED := $(filter $(MAKECMDGOALS),$(X86_ALLOWED_TARGETS))
+            ifneq ($(X86_ALLOWED),$(MAKECMDGOALS))
+                ifneq ($(MAKECMDGOALS),)
+                    $(error ❌ 目标架构必须为 $(TARGET_ARCH) (部署平台 SpacemiT K3 Chip). \
+                    当前 GOARCH=$(GOARCH), 主机 uname -m=x86_64, 不匹配. \
+                    请在 node3 上跑: ssh bianbu@node3 'cd ~/rivision/build && make $(MAKECMDGOALS)'. \
+                    或显式声明 CROSS_COMPILE=1 (仅用于本机验证语法/格式, 产物不可部署). \
+                    提示: hub_x64* 系列目标允许在 x86_64 主机上运行)
+                endif
+            endif
+        endif
+    endif
+endif
 
-# 兼容旧目标名
-check-go: check-env
+# 链接器参数 (Go) — hub 和 worker 用同一份元信息即可
+LDFLAGS_GO := -ldflags "-s -w \
+	-X github.com/rivision/rivision_hub/hub_app/pkg/buildinfo.Version=$(VERSION) \
+	-X github.com/rivision/rivision_hub/hub_app/pkg/buildinfo.GitCommit=$(GIT_COMMIT) \
+	-X github.com/rivision/rivision_hub/hub_app/pkg/buildinfo.BuildTime=$(TIMESTAMP) \
+	-X github.com/rivision/rivision_hub/hub_app/pkg/buildinfo.BuildFlags=-s-w"
+
+LDFLAGS_WORKER := -ldflags "-s -w \
+	-X github.com/rivision/rivision_worker/worker_app/pkg/buildinfo.Version=$(VERSION) \
+	-X github.com/rivision/rivision_worker/worker_app/pkg/buildinfo.GitCommit=$(GIT_COMMIT) \
+	-X github.com/rivision/rivision_worker/worker_app/pkg/buildinfo.BuildTime=$(TIMESTAMP) \
+	-X github.com/rivision/rivision_worker/worker_app/pkg/buildinfo.BuildFlags=-s-w"
 
 # ============================================================
-# 完整发布 (Release)
+# 2. 根目录
 # ============================================================
+CURDIR   := $(shell pwd)
+SRC_DIR  := $(CURDIR)/../src
+TPL_DIR  := $(CURDIR)/templates
+DIST_DIR := $(CURDIR)/dist
 
-# RISC-V K3 发布 (默认目标，K3 上直接编译)
-# 支持 PACKAGE 参数: all(默认), host, node
-# - host: cli, gateway, embed, owl (输出到 riscv64/host/)
-# - node: rivision_node (输出到 riscv64/node/)
-# - all:  host + node (输出到 riscv64/，包含两者)
+# ============================================================
+# 3. Hub 路径 (所有 HUB_* 变量, 互不与 Worker 混用)
+# ============================================================
+HUB_DIR         := $(SRC_DIR)/rivision_hub
+HUB_APP_DIR     := $(HUB_DIR)/hub_app
+HUB_AI_DIR      := $(HUB_DIR)/hub_ai
+HUB_MODELS_DIR  := $(HUB_DIR)/models
+HUB_WEB_DIR     := $(SRC_DIR)/rivision_app_videochat
+
+# Hub 三方依赖
+HUB_LLAMA_DIR   := $(HUB_AI_DIR)/third_party/spacemit-llama.cpp
+HUB_ORT_DIR     := $(HUB_AI_DIR)/third_party/spacemit-ort
+
+# Hub 二进制产物路径
+HUB_APP_BIN     := $(HUB_APP_DIR)/bin/hub_app
+HUB_AI_BIN      := $(HUB_AI_DIR)/build/hub_ai
+HUB_AI_BUILD    := $(HUB_AI_DIR)/build
+HUB_AI_CONFIG   := $(HUB_DIR)/config/hub_ai.yaml
+
+# Hub 分发包目录
+HUB_PKG_NAME    := rivision-hub
+HUB_PKG_DIR     := $(DIST_DIR)/$(HUB_PKG_NAME)
+
+# ============================================================
+# 3.5 Hub x86 (x64) 路径 — 基于 src/rivision_hub_x86
+# ============================================================
+HUB_X86_DIR         := $(SRC_DIR)/rivision_hub_x86
+HUB_X86_APP_DIR     := $(HUB_X86_DIR)/hub_app
+HUB_X86_AI_DIR      := $(HUB_X86_DIR)/hub_ai
+HUB_X86_MODELS_DIR  := $(HUB_X86_DIR)/models
+
+# x86 专用三方依赖: llama.cpp (已编译的 x64 版本)
+HUB_X86_LLAMA_DIR   := $(HUB_X86_AI_DIR)/third_party/llama.cpp
+HUB_X86_LLAMA_BUILD := $(HUB_X86_LLAMA_DIR)/build
+HUB_X86_LLAMA_BIN   := $(HUB_X86_LLAMA_BUILD)/bin/llama-server
+
+# x86 hub_ai 二进制产物路径
+HUB_X86_APP_BIN     := $(HUB_X86_APP_DIR)/bin/hub_app
+HUB_X86_AI_BIN      := $(HUB_X86_AI_DIR)/build/hub_ai
+HUB_X86_AI_BUILD    := $(HUB_X86_AI_DIR)/build
+HUB_X86_AI_CONFIG   := $(HUB_X86_AI_DIR)/config/hub_ai.yaml
+
+# x86 分发包目录
+HUB_X86_PKG_NAME    := rivision-hub-x86
+HUB_X86_PKG_DIR     := $(DIST_DIR)/$(HUB_X86_PKG_NAME)
+
+# ============================================================
+# 4. Worker 路径 (所有 WORKER_* 变量)
+# ============================================================
+WORKER_DIR         := $(SRC_DIR)/rivision_worker
+WORKER_APP_DIR     := $(WORKER_DIR)/worker_app
+WORKER_MODELS_DIR  := $(WORKER_DIR)/models
+WORKER_THIRD_PARTY := $(WORKER_DIR)/third_party
+
+# Worker 三方依赖 (v2 简化为: go2rtc + qdrant 两个 prebuilt 二进制)
+#   vision-taskd 不打包 — 通过 apt 从外部 DEB 安装
+WORKER_GO2RTC_DIR  := $(WORKER_THIRD_PARTY)/go2rtc
+WORKER_QDRANT_DIR  := $(WORKER_THIRD_PARTY)/qdrant
+
+# Worker 二进制产物路径
+# 命名说明: 二进制统一叫 worker_app (与 hub_app 对称, 与 v2 保持一致)
+#   - src 入口目录是 cmd/main (Go 标准多入口布局)
+#   - 但对外产物/部署/service/文档统一用 worker_app
+WORKER_APP_BIN     := $(WORKER_APP_DIR)/bin/worker_app
+
+# go2rtc + qdrant 路径 (v2 直接使用预编译的 RISC-V64 二进制)
+WORKER_GO2RTC_BIN  := $(WORKER_GO2RTC_DIR)/bin/go2rtc
+WORKER_QDRANT_BIN  := $(WORKER_QDRANT_DIR)/bin/qdrant
+
+# Worker 分发包目录
+WORKER_PKG_NAME    := rivision-worker
+WORKER_PKG_DIR     := $(DIST_DIR)/$(WORKER_PKG_NAME)
+
+# ============================================================
+# 5. 增量扫描 — Make 级别追踪源文件变化
+# ============================================================
+HUB_APP_GO_FILES := $(shell [ -d $(HUB_APP_DIR) ] && cd $(HUB_APP_DIR) && \
+    find . -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name '*.toml' \) \
+    2>/dev/null | sed 's|^\./|$(HUB_APP_DIR)/|' | tr '\n' ' ')
+
+HUB_AI_SRC_FILES := $(shell [ -d $(HUB_AI_DIR) ] && \
+    find $(HUB_AI_DIR) -type f \( -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' \) \
+    2>/dev/null | tr '\n' ' ')
+
+# x86 Hub 源文件扫描
+HUB_X86_APP_GO_FILES := $(shell [ -d $(HUB_X86_APP_DIR) ] && cd $(HUB_X86_APP_DIR) && \
+    find . -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name '*.toml' \) \
+    2>/dev/null | sed 's|^\./|$(HUB_X86_APP_DIR)/|' | tr '\n' ' ')
+
+HUB_X86_AI_SRC_FILES := $(shell [ -d $(HUB_X86_AI_DIR) ] && \
+    find $(HUB_X86_AI_DIR) -type f \( -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' \) \
+    2>/dev/null | tr '\n' ' ')
+
+WORKER_APP_GO_FILES := $(shell [ -d $(WORKER_APP_DIR) ] && cd $(WORKER_APP_DIR) && \
+    find . -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name '*.yaml' \) \
+    2>/dev/null | sed 's|^\./|$(WORKER_APP_DIR)/|' | tr '\n' ' ')
+
+# Web 前端源文件 (用于 web-copy 增量判断)
+WEB_TS_FILES := $(shell [ -d $(HUB_WEB_DIR) ] && \
+    find $(HUB_WEB_DIR) -type f \( -name '*.tsx' -o -name '*.ts' -o -name '*.jsx' -o -name '*.js' -o -name '*.css' \) \
+    2>/dev/null | tr '\n' ' ')
+
+# ============================================================
+# 6. 颜色
+# ============================================================
+GREEN   := $(shell tput setaf 2 2>/dev/null || echo "")
+YELLOW  := $(shell tput setaf 3 2>/dev/null || echo "")
+RED     := $(shell tput setaf 1 2>/dev/null || echo "")
+BLUE    := $(shell tput setaf 4 2>/dev/null || echo "")
+MAGENTA := $(shell tput setaf 5 2>/dev/null || echo "")
+CYAN    := $(shell tput setaf 6 2>/dev/null || echo "")
+NC      := $(shell tput sgr0 2>/dev/null || echo "")
+
+# ============================================================
+# 6.5 Banner 模板 — 每个编译阶段顶部/底部显示一行框
+# 设计: 固定 63 字符宽 (标准 80 列终端友好), 纯字符无 shell 调用
+# 颜色按阶段区分:
+#   - Hub 阶段     → CYAN
+#   - Worker 阶段  → MAGENTA (蓝绿色)
+#   - 成功收尾     → GREEN
+#   - 失败         → RED
+#   - 警告/跳过    → YELLOW
+# ============================================================
+BANNER_W      := 63
+BANNER_LINE   := ───────────────────────────────────────────────────────────
+BANNER_TOP    := ┌$(BANNER_LINE)┐
+BANNER_BOT    := └$(BANNER_LINE)┘
+BANNER_PIPE   := │
+
+# banner-print: 输出一行 banner
+#   $1 = 颜色代码 (空字符串表示不染色)
+#   $2 = 行内容 (已包含图标/角色)
+# 用法: $(call banner-print,$(CYAN),🔨 Hub     :: hub_app    (Go))
+define banner-print
+$(if $1,$(1))│  $(2)$(NC)
+endef
+
+# ============================================================
+# 7. .PHONY 声明
+# ============================================================
+.PHONY: help check-env fix-mtime
+.PHONY: hub hub_app hub_ai web web-copy web-copy-x86 dist-hub dist-hub_x64 clean-hub download-hub-assets
 #
-# 目录结构:
-#   dist/v1.0.0/riscv64/           # PACKAGE=host 或 node 时 (可增量)
-#   dist/v1.0.0-YYYYMMDD-HHMMSS/riscv64/  # PACKAGE=all 时 (带时间戳)
-#   ├── host/       # 主机端组件
-#   ├── node/       # 算力节点
-#   ├── install.sh
-#   └── checksums.txt
+#  make hub_app    仅编译 hub_app (Go)
+.PHONY: worker worker_app worker_ai worker_ai_vlm go2rtc dist-worker clean-worker
 #
-# 增量构建示例:
-#   make release PACKAGE=host  # 先构建 host
-#   make release PACKAGE=node  # 再构建 node (追加到同一目录)
-release:
-	@echo ""
-	@echo "╔══════════════════════════════════════════════════════════════╗"
-	@echo "║  🚀 RiVision Release Build                                    ║"
-	@echo "╚══════════════════════════════════════════════════════════════╝"
-	@echo "  Version:  $(VERSION)"
-	@echo "  Platform: riscv64 (RISC-V K3)"
-	@echo "  Package:  $(PACKAGE)"
-	@echo "  Profile:  $(NODE_PROFILE)"
-	@echo "  Go:       $$(go version 2>/dev/null | grep -oP 'go[0-9]+\.[0-9]+(\.[0-9]+)?' || echo 'N/A')"
-	@echo "  Proxy:    $${GOPROXY}"
-	@echo ""
-	@$(MAKE) check-env --no-print-directory
-	@echo "[0/5] Cleaning previous build artifacts..."
-	@if [ "$(PACKAGE)" = "all" ] || [ "$(PACKAGE)" = "host" ]; then \
-		cd $(CURDIR)/../src/rivision_cli && rm -rf build/ 2>/dev/null || true; \
-		cd $(CURDIR)/../src/rivision_gateway/inference-gateway-go && rm -rf build/ 2>/dev/null || true; \
-		cd $(CURDIR)/../src/rivision_embed && rm -rf build/ 2>/dev/null || true; \
-		cd $(CURDIR)/../src/rivision_owl && rm -rf build/ 2>/dev/null || true; \
-	fi
-	@DIST_BASE=$(CURDIR)/../dist/$(VERSION)/riscv64 && \
-	mkdir -p $$DIST_BASE && \
-	if [ "$(PACKAGE)" = "all" ] || [ "$(PACKAGE)" = "host" ]; then \
-		HOST_DIR=$$DIST_BASE/host; \
-		mkdir -p $$HOST_DIR/bin $$HOST_DIR/lib $$HOST_DIR/models/embed $$HOST_DIR/services $$HOST_DIR/owl/bin $$HOST_DIR/owl/config $$HOST_DIR/config $$HOST_DIR/mp4path; \
-		echo "=== Packaging host ==="; \
-		echo "  Profile:  riscv64"; \
-		echo "  Platform: riscv64 (GOARCH=riscv64)"; \
-		echo "  Output:   $$HOST_DIR"; \
-		echo ""; \
-		echo "[1/5] Building rivision-cli (GOARCH=riscv64)..."; \
-		cd $(CURDIR)/../src/rivision_cli && make build-riscv64 VERSION=$(VERSION) --no-print-directory && \
-		cp build/rivision-cli-linux-riscv64 $$HOST_DIR/bin/rivision-cli && \
-		file $$HOST_DIR/bin/rivision-cli | grep -q "RISC-V" || (echo "ERROR: rivision-cli is not RISC-V binary!"; exit 1); \
-		echo "      ✅ 打包完成: rivision-cli"; \
-		echo "[2/5] Building rivision_gateway (GOARCH=riscv64)..."; \
-		cd $(CURDIR)/../src/rivision_gateway/inference-gateway-go && make build-riscv64 VERSION=$(VERSION) --no-print-directory && \
-		cp build/rivision_gateway $$HOST_DIR/bin/ && \
-		file $$HOST_DIR/bin/rivision_gateway | grep -q "RISC-V" || (echo "ERROR: rivision_gateway is not RISC-V binary!"; exit 1); \
-		echo "      ✅ 打包完成: rivision_gateway"; \
-		echo "[3/5] Building rivision-embed-server (GOARCH=riscv64)..."; \
-		cd $(CURDIR)/../src/rivision_embed && make build-riscv64 VERSION=$(VERSION) --no-print-directory && \
-		cp build/rivision-embed-server-linux-riscv64 $$HOST_DIR/bin/rivision-embed-server && \
-		file $$HOST_DIR/bin/rivision-embed-server | grep -q "RISC-V" || (echo "ERROR: rivision-embed-server is not RISC-V binary!"; exit 1); \
-		echo "      ✅ 打包完成: rivision-embed-server"; \
-		echo "[4/5] Building rivision-owl (GOARCH=riscv64)..."; \
-		cd $(CURDIR)/../src/rivision_owl && make owl-quiet DIST_DIR=$$HOST_DIR/owl --no-print-directory; \
-		file $$HOST_DIR/owl/bin/owl | grep -q "RISC-V" || (echo "ERROR: owl is not RISC-V binary!"; exit 1); \
-		cd $(CURDIR); \
-		cp $(CURDIR)/../src/rivision_embed/models/embed/*.onnx $$HOST_DIR/models/embed/ 2>/dev/null || true; \
-		cp $(CURDIR)/../src/rivision_embed/third_party/spacemit-ort-current/lib/libonnxruntime*.so* $$HOST_DIR/lib/ 2>/dev/null || true; \
-		cp $(CURDIR)/../src/rivision_embed/third_party/spacemit-ort-current/lib/libspacemit_ep*.so* $$HOST_DIR/lib/ 2>/dev/null || true; \
-		cp templates/rivision-gateway.service templates/rivision-cli.service templates/rivision-embed.service templates/rivision-owl.service $$HOST_DIR/services/ 2>/dev/null || true; \
-		cp templates/.env.template $$HOST_DIR/config/ 2>/dev/null || true; \
-		cp $(CURDIR)/../src/rivision_cli/mp4path/*.mp4 $$HOST_DIR/mp4path/ 2>/dev/null || true; \
-		cp $(CURDIR)/../src/rivision_cli/internal/embed/binaries/go2rtc-linux-riscv64 $$HOST_DIR/bin/ 2>/dev/null || true; \
-		cp $(CURDIR)/../src/rivision_cli/internal/embed/binaries/rtsp_server-linux-riscv64 $$HOST_DIR/bin/ 2>/dev/null || true; \
-		echo "      ✅ 打包完成: rivision-owl"; \
-		echo "[5/5] Finalizing host package..."; \
-		./scripts/generate_manifest.sh $$HOST_DIR $(VERSION) riscv64 $(GIT_COMMIT); \
-		./scripts/checksum.sh $$HOST_DIR; \
-		cp templates/install-host.sh $$HOST_DIR/install.sh; \
-		cp templates/uninstall.sh $$HOST_DIR/; \
-		chmod +x $$HOST_DIR/install.sh $$HOST_DIR/uninstall.sh; \
-		echo "      ✅ 打包完成: host"; \
-	fi && \
-	_build_yolo_if_needed() { \
-		if [ "$(PACKAGE)" = "all" ] || [ "$(PACKAGE)" = "node" ] || [ "$(PACKAGE)" = "node_yolo" ] || [ "$(PACKAGE)" = "node_all" ]; then \
-			echo "[+] Building yolo-server (riscv64)..."; \
-			cd $(CURDIR)/../src/rivision_node && make build-yolo-riscv64 --no-print-directory 2>&1 | tail -5; \
-			cd $(CURDIR); \
-		fi; \
-	}; \
-	_build_yolo_if_needed && \
-	_package_node() { \
-		local profile=$$1 outdir=$$2 desc=$$3 env_type=$$4; \
-		mkdir -p $$outdir/config; \
-		echo "[+] Packaging $$desc ($$profile)..."; \
-		cd $(CURDIR)/../src/rivision_node && make package PROFILE=$$profile DIST_DIR=$$outdir --no-print-directory 2>&1 | grep -v "^make\|Entering\|Leaving" || true; \
-		cd $(CURDIR); \
-		if [ -f "templates/.env.$$env_type.template" ]; then \
-			cp "templates/.env.$$env_type.template" $$outdir/config/.env.node.template; \
-		else \
-			cp templates/.env.node.template $$outdir/config/ 2>/dev/null || true; \
-		fi; \
-		./scripts/generate_manifest.sh $$outdir $(VERSION) riscv64 $(GIT_COMMIT); \
-		./scripts/checksum.sh $$outdir; \
-		cp templates/install-node.sh $$outdir/install.sh; \
-		cp templates/uninstall.sh $$outdir/; \
-		chmod +x $$outdir/install.sh $$outdir/uninstall.sh; \
-		echo "      ✅ 打包完成: $$desc"; \
-	}; \
-	if [ "$(PACKAGE)" = "all" ] || [ "$(PACKAGE)" = "node" ]; then \
-		_package_node "$(NODE_PROFILE)" "$$DIST_BASE/node" "node (完整)" "node"; \
-	fi && \
-	if [ "$(PACKAGE)" = "node_llama" ]; then \
-		_package_node "riscv_b_llama" "$$DIST_BASE/node_llama" "node_llama (仅VLM)" "node_llama"; \
-	fi && \
-	if [ "$(PACKAGE)" = "node_yolo" ]; then \
-		_package_node "riscv_b_yolo" "$$DIST_BASE/node_yolo" "node_yolo (仅YOLO)" "node_yolo"; \
-	fi && \
-	if [ "$(PACKAGE)" = "node_all" ]; then \
-		_package_node "$(NODE_PROFILE)" "$$DIST_BASE/node" "node (完整)" "node"; \
-		_package_node "riscv_b_llama" "$$DIST_BASE/node_llama" "node_llama (仅VLM)" "node_llama"; \
-		_package_node "riscv_b_yolo" "$$DIST_BASE/node_yolo" "node_yolo (仅YOLO)" "node_yolo"; \
-	fi && \
-	echo "README: host/, node/, node_llama/, node_yolo/ 为独立可分发包" > $$DIST_BASE/README.md && \
-	ln -sfn $(VERSION) $(CURDIR)/../dist/latest 2>/dev/null || true; \
-	echo "" && \
-	echo "╔══════════════════════════════════════════════════════════════╗" && \
-	echo "║  ✅ Release Complete                                         ║" && \
-	echo "╚══════════════════════════════════════════════════════════════╝" && \
-	echo "" && \
-	echo "  Output Packages:" && \
-	echo "  ┌─────────────────────────────────────────────────────────────┐" && \
-	([ -d "$$DIST_BASE/host" ] && printf "  │  %-12s %-6s cli, gateway, embed, owl              │\n" "host/" "$$(du -sh $$DIST_BASE/host | cut -f1)" || true) && \
-	([ -d "$$DIST_BASE/node" ] && printf "  │  %-12s %-6s node (yolo + llama)                   │\n" "node/" "$$(du -sh $$DIST_BASE/node | cut -f1)" || true) && \
-	([ -d "$$DIST_BASE/node_llama" ] && printf "  │  %-12s %-6s node (仅 llama/VLM)                  │\n" "node_llama/" "$$(du -sh $$DIST_BASE/node_llama | cut -f1)" || true) && \
-	([ -d "$$DIST_BASE/node_yolo" ] && printf "  │  %-12s %-6s node (仅 yolo/检测)                  │\n" "node_yolo/" "$$(du -sh $$DIST_BASE/node_yolo | cut -f1)" || true) && \
-	echo "  └─────────────────────────────────────────────────────────────┘" && \
-	echo "" && \
-	echo "  Deploy Commands:" && \
-	([ -d "$$DIST_BASE/host" ] && echo "    scp -r host/ target:/tmp/ && cd /tmp/host && ./install.sh" || true) && \
-	([ -d "$$DIST_BASE/node" ] && echo "    scp -r node/ target:/tmp/ && cd /tmp/node && ./install.sh" || true) && \
-	([ -d "$$DIST_BASE/node_llama" ] && echo "    scp -r node_llama/ target:/tmp/ && cd /tmp/node_llama && ./install.sh" || true) && \
-	([ -d "$$DIST_BASE/node_yolo" ] && echo "    scp -r node_yolo/ target:/tmp/ && cd /tmp/node_yolo && ./install.sh" || true) && \
-	echo ""
+#  make hub_x64   仅编译 hub_x64 (x86_64)
+.PHONY: hub_x64 hub_x64_app hub_x64_ai dist-hub_x64 clean-hub_x64
+.PHONY: clean clean-all
 
 # ============================================================
-# 单组件构建: CLI
+# help
 # ============================================================
-
-cli-web:
-	@cd $(SRC_DIR)/rivision_cli && make web --no-print-directory
-
-cli-web-build:
-	cd $(SRC_DIR)/rivision_cli && make web-build
-
-cli:
-	@DIST_DIR=$(CURDIR)/dist/rivision_cli; \
-	mkdir -p $$DIST_DIR/bin $$DIST_DIR/config $$DIST_DIR/services; \
-	cd $(SRC_DIR)/rivision_cli && make cli-riscv64 DIST_DIR=$$DIST_DIR; \
-	cp $(CURDIR)/templates/rivision-cli.service $$DIST_DIR/services/ 2>/dev/null || true; \
-	cp $(CURDIR)/templates/component-install.sh $$DIST_DIR/install.sh 2>/dev/null || true; \
-	chmod +x $$DIST_DIR/install.sh 2>/dev/null || true
-
-# ============================================================
-# 单组件构建: Embed
-# ============================================================
-
-embed:
-	@DIST_DIR=$(CURDIR)/dist/rivision_embed; \
-	mkdir -p $$DIST_DIR/bin $$DIST_DIR/config $$DIST_DIR/services $$DIST_DIR/models $$DIST_DIR/lib; \
-	cd $(SRC_DIR)/rivision_embed && make embed-riscv64 VERSION=$(VERSION) DIST_DIR=$$DIST_DIR; \
-	cp $(SRC_DIR)/rivision_embed/models/embed/*.onnx $$DIST_DIR/models/ 2>/dev/null || true; \
-	cp $(SRC_DIR)/rivision_embed/third_party/spacemit-ort-current/lib/libonnxruntime*.so* $$DIST_DIR/lib/ 2>/dev/null || true; \
-	cp $(SRC_DIR)/rivision_embed/third_party/spacemit-ort-current/lib/libspacemit_ep*.so* $$DIST_DIR/lib/ 2>/dev/null || true; \
-	cp $(CURDIR)/templates/rivision-embed.service $$DIST_DIR/services/ 2>/dev/null || true; \
-	cp $(CURDIR)/templates/component-install.sh $$DIST_DIR/install.sh 2>/dev/null || true; \
-	chmod +x $$DIST_DIR/install.sh 2>/dev/null || true
-
-# ============================================================
-# 单组件构建: Gateway
-# ============================================================
-
-gateway:
-	@echo ""
-	@echo "╔══════════════════════════════════════════════════════════════╗"
-	@echo "║  📦 Building rivision_gateway                                 ║"
-	@echo "╚══════════════════════════════════════════════════════════════╝"
-	@echo "  Profile:  riscv64"
-	@echo "  Platform: riscv64 (GOARCH=riscv64)"
-	@echo "  Output:   $(CURDIR)/dist/rivision_gateway"
-	@echo ""
-	@DIST_DIR=$(CURDIR)/dist/rivision_gateway; \
-	mkdir -p $$DIST_DIR/bin $$DIST_DIR/config $$DIST_DIR/services; \
-	echo "[1/3] Building Go binary..."; \
-	cd $(SRC_DIR)/rivision_gateway/inference-gateway-go && make build-riscv64 VERSION=$(VERSION) --no-print-directory; \
-	echo "[2/3] Copying files..."; \
-	cp build/rivision_gateway $$DIST_DIR/bin/; \
-	cp $(CURDIR)/templates/.env.gateway.template $$DIST_DIR/config/.env 2>/dev/null || true; \
-	cp $(CURDIR)/templates/rivision-gateway.service $$DIST_DIR/services/ 2>/dev/null || true; \
-	echo "[3/3] Generating install script..."; \
-	cp $(CURDIR)/templates/component-install.sh $$DIST_DIR/install.sh 2>/dev/null || true; \
-	chmod +x $$DIST_DIR/install.sh 2>/dev/null || true; \
-	echo ""; \
-	echo "╔══════════════════════════════════════════════════════════════╗"; \
-	echo "║  ✅ Package Complete                                         ║"; \
-	echo "╚══════════════════════════════════════════════════════════════╝"; \
-	echo "  Output: $$DIST_DIR"; \
-	echo "  Size:   $$(du -sh $$DIST_DIR | cut -f1)"; \
-	echo ""
-
-# ============================================================
-# 单组件构建: Node
-# ============================================================
-
-node:
-	cd $(SRC_DIR)/rivision_node && make package PROFILE=$(NODE_PROFILE) DIST_DIR=$(CURDIR)/dist/rivision_node
-
-node-llama:
-	@echo "=== Packaging node (llama only) ==="
-	cd $(SRC_DIR)/rivision_node && make package PROFILE=riscv_b_llama DIST_DIR=$(CURDIR)/dist/rivision_node_llama
-
-node-yolo:
-	@echo "=== Packaging node (yolo only) ==="
-	cd $(SRC_DIR)/rivision_node && make package PROFILE=riscv_b_yolo DIST_DIR=$(CURDIR)/dist/rivision_node_yolo
-
-# ============================================================
-# yolo-server 编译 (不含打包)
-# ============================================================
-
-yolo-server:
-	@echo "=== Building yolo-server for RISC-V 64 ==="
-	cd $(SRC_DIR)/rivision_node/yolo-server && ./scripts/build-riscv64.sh
-	@echo "✅ Output: src/rivision_node/yolo-server/bin/yolo-server.riscv64"
-
-# ============================================================
-# 单组件构建: OWL
-# ============================================================
-
-owl:
-	cd $(SRC_DIR)/rivision_owl && make owl DIST_DIR=$(CURDIR)/dist/rivision_owl
-	cp $(CURDIR)/templates/component-install.sh $(CURDIR)/dist/rivision_owl/install.sh
-	chmod +x $(CURDIR)/dist/rivision_owl/install.sh
-
-owl-sim:
-	cd $(SRC_DIR)/rivision_owl && make owl-sim DIST_DIR=$(CURDIR)/dist/rivision_owl
-
-owl-gb28181-sim:
-	cd $(SRC_DIR)/rivision_owl && make owl-gb28181-sim DIST_DIR=$(CURDIR)/dist/rivision_owl
-
-owl-onvif-sim:
-	cd $(SRC_DIR)/rivision_owl && make owl-onvif-sim DIST_DIR=$(CURDIR)/dist/rivision_owl
-
-owl-web:
-	cd $(SRC_DIR)/rivision_owl && make owl-web
-
-check-zlm:
-	cd $(SRC_DIR)/rivision_owl && make $@
-
-# ZLMediaKit 源码编译 (从 src/rivision_owl/ZLMediaKit/ 编译)
-zlm:
-	cd $(SRC_DIR)/rivision_owl && make zlm
-
-# ============================================================
-# 工具目标
-# ============================================================
-
-clean:
-	@echo "Cleaning all build artifacts..."
-	@echo "  [1/6] rivision_cli..."
-	@cd $(SRC_DIR)/rivision_cli && make clean 2>/dev/null || true
-	@echo "  [2/6] rivision_embed..."
-	@cd $(SRC_DIR)/rivision_embed && make clean 2>/dev/null || true
-	@echo "  [3/6] rivision_gateway..."
-	@cd $(SRC_DIR)/rivision_gateway/inference-gateway-go && make clean 2>/dev/null || true
-	@echo "  [4/6] rivision_node..."
-	@cd $(SRC_DIR)/rivision_node && make clean 2>/dev/null || true
-	@echo "  [5/6] rivision_owl..."
-	@cd $(SRC_DIR)/rivision_owl && make clean 2>/dev/null || true
-	@echo "  [6/6] dist/..."
-	@rm -rf dist/*
-	@echo "  ✅ 清理完成"
-
 help:
-	@echo "============================================================"
-	@echo "RiVision Deploy - K3 RISC-V 构建系统"
-	@echo "============================================================"
+	@printf '$(BLUE)╔════════════════════════════════════════════════════════════════╗\n'
+	@printf '║  rivision 构建系统 (Hub + Worker)                         ║\n'
+	@printf '╚════════════════════════════════════════════════════════════════╝$(NC)\n'
+	@echo "  版本: $(VERSION)  平台: $(GOOS)/$(GOARCH)  时间: $(TIMESTAMP)"
 	@echo ""
-	@echo "用法: make [目标] [PACKAGE=all] [VERSION=vX.Y.Z] [NODE_PROFILE=riscv_b]"
+	@echo "  ── Hub ─────────────────────────────────────────────"
+	@echo "    make hub         编译 + 打包 (hub_app + hub_ai)"
+	@echo "    make hub_app     仅编译 hub_app (Go)"
+	@echo "    make hub_ai      仅编译 hub_ai (C++)"
+	@echo "    make web         安装 web 依赖 (npm install)"
 	@echo ""
-	@echo "发布构建 (支持 PACKAGE 参数: all|host|node):"
-	@echo "  release (默认)                     - K3 RISC-V 完整发布包"
+	@echo "  ── Hub x86_64 (x64) ───────────────────────────────────────"
+	@echo "    make hub_x64        编译 + 打包 (hub_app + hub_ai + llama-server)"
+	@echo "    make hub_x64_app    仅编译 hub_x64 hub_app (Go)"
+	@echo "    make hub_x64_ai     仅编译 hub_x64 hub_ai (C++)"
+	@echo "    make dist-hub_x64   编译 + 打包 x86 分发包"
 	@echo ""
-	@echo "  PACKAGE 选项:"
-	@echo "    all        (默认) - 完整包 (host + node)"
-	@echo "    host              - 主机端 (cli, gateway, embed, owl)"
-	@echo "    node              - 完整 node (yolo + llama)"
-	@echo "    node_llama        - 仅 llama 的 node (VLM 图像描述)"
-	@echo "    node_yolo         - 仅 yolo 的 node (目标检测)"
-	@echo "    node_all          - 同时打包 3 种 node 变体"
+	@echo "  ── Worker v3 ───────────────────────────────────────────"
+	@echo "    make worker      编译 + 打包 (worker_app + go2rtc + qdrant)"
+	@echo "    make worker_app  仅编译 worker_app (Go)"
+	@echo "    make go2rtc      验证 go2rtc 二进制 (RISC-V64 prebuilt)"
+	@echo "    make qdrant      验证 qdrant 二进制"
 	@echo ""
-	@echo "单组件构建 (输出到 dist/rivision_xxx/, 含 install.sh):"
-	@echo "  cli                                - rivision_cli"
-	@echo "  embed                              - rivision_embed"
-	@echo "  gateway                            - rivision_gateway"
-	@echo "  owl                                - rivision_owl (含 ZLMediaKit)"
-	@echo "  node                               - rivision_node (完整: yolo+llama)"
-	@echo "  node-llama                         - rivision_node (仅 llama)"
-	@echo "  node-yolo                          - rivision_node (仅 yolo)"
+	@echo "  ── 清理 ────────────────────────────────────────────────"
+	@echo "    make clean       清理编译产物 (hub + worker)"
+	@echo "    make clean-all   清理一切 (bin + dist)"
+	@echo "    make clean-hub_x64  清理 x86 产物"
 	@echo ""
-	@echo "CLI 相关:"
-	@echo "  cli-web                            - 增量构建 Web 前端"
-	@echo "  cli-web-build                      - 强制构建 Web 前端"
+	@echo "  ── 维护 ────────────────────────────────────────────────"
+	@echo "    make fix-mtime   修复源文件未来 mtime (时钟漂移同步修复)"
 	@echo ""
-	@echo "OWL 相关:"
-	@echo "  owl-sim                            - 所有模拟器 (gb28181 + onvif)"
-	@echo "  owl-gb28181-sim                    - GB28181 模拟器"
-	@echo "  owl-onvif-sim                      - ONVIF 模拟器"
-	@echo "  check-zlm                          - 检查 ZLMediaKit 状态"
+	@echo "  ── 变量 ────────────────────────────────────────────────"
+	@echo "    VERSION=v1.2.3   指定版本"
+	@echo "    GOARCH=riscv64   目标架构 (riscv64/arm64/amd64)"
 	@echo ""
-	@echo "ZLMediaKit / yolo-server 编译:"
-	@echo "  zlm                                - ZLMediaKit RISC-V 编译"
-	@echo "  yolo-server                        - yolo-server RISC-V 编译"
+
+# ============================================================
+# 环境检查
+# ============================================================
+check-env: $(FIX_MTIME_DONE)
+	@printf '$(BLUE)🔍 检查构建环境...$(NC)\n'
+	@echo "  $(CYAN)→$(NC) GO=$(GO)"
+	@GO_VER=$$($(GO) version 2>&1 | grep -oE 'go[0-9]+\.[0-9]+' | sed 's/^go//' | head -1); \
+	if [ -z "$$GO_VER" ]; then \
+		echo "  $(RED)❌$(NC) Go 未找到 (探测路径: $(GO))"; \
+		echo "  $(YELLOW)💡$(NC) 请检查: which go | ls /usr/local/go/bin/go /usr/bin/go"; \
+		echo "  $(YELLOW)💡$(NC) 或覆盖: make worker GO=/your/go/bin/go"; \
+		exit 1; \
+	else \
+		echo "  $(GREEN)✅$(NC) Go $$GO_VER (要求 ≥ $(GO_MIN_VER))"; \
+	fi
+	@if command -v cmake >/dev/null 2>&1; then \
+		echo "  $(GREEN)✅$(NC) CMake $$(cmake --version | head -1)"; \
+	else \
+		echo "  $(YELLOW)⚠️$(NC) cmake 未安装 (hub_ai 编译需要)"; \
+	fi
 	@echo ""
-	@echo "工具:"
-	@echo "  clean                              - 清理所有构建产物"
-	@echo "  check-env                          - 检查构建/运行环境"
-	@echo "  help                               - 显示此帮助"
+
+# 修复 mtime (一次性): 仅在 stamp 文件不存在时执行, 完成后 touch stamp
+$(FIX_MTIME_DONE):
+	@printf '$(BLUE)🕐 修复源文件未来 mtime...$(NC)\n'
+	@NOW_EPOCH=$$(date +%s); \
+	CNT=$$(find $(SRC_DIR) $(CURDIR) \
+		\( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.go' \
+		   -o -name '*.yaml' -o -name '*.toml' -o -name '*.sh' \
+		   -o -name '*.txt' -o -name '*.json' -o -name 'Makefile' \
+		   -o -name 'CMakeLists.txt' \) \
+		-type f -newermt "@$$NOW_EPOCH" 2>/dev/null | wc -l); \
+	if [ "$$CNT" -gt 0 ]; then \
+		find $(SRC_DIR) $(CURDIR) \
+			\( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.go' \
+			   -o -name '*.yaml' -o -name '*.toml' -o -name '*.sh' \
+			   -o -name '*.txt' -o -name '*.json' -o -name 'Makefile' \
+			   -o -name 'CMakeLists.txt' \) \
+			-type f -newermt "@$$NOW_EPOCH" -exec touch {} + 2>/dev/null || true; \
+		echo "  $(YELLOW)⚠️$(NC) 已修正 $$CNT 个文件的 mtime (源端时钟漂移)"; \
+	else \
+		echo "  $(GREEN)✅$(NC) 源文件 mtime 正常"; \
+	fi
+	@touch "$@"
+
+# ============================================================
+# Hub 资产自动下载 (llama.cpp + LLM 模型)
+# ============================================================
+# 模型文件名 (可通过环境变量 MODEL_FILE 覆盖)
+# 当前使用 Qwen3-0.6B-Q4_K_M.gguf (推荐) 或 Qwen3-0.6B-Q4_0.gguf (更小)
+MODEL_FILE       ?= Qwen3-0.6B-Q4_K_M.gguf
+MODEL_BASE_URL   = https://archive.spacemit.com/spacemit-ai/model_zoo/llm
+LLAMA_REPO       = spacemit-com/llama.cpp
+LLAMA_BASE_URL   = https://github.com/$(LLAMA_REPO)/releases/download
+LLAMA_DEST_DIR   = $(HUB_AI_DIR)/third_party/spacemit-llama.cpp
+MODEL_DEST_DIR   = $(HUB_MODELS_DIR)/llm
+MODEL_DEST_FILE  = $(MODEL_DEST_DIR)/$(MODEL_FILE)
+
+# 获取最新 llama.cpp 版本
+LLAMA_VERSION    = $(shell curl -sL "https://api.github.com/repos/$(LLAMA_REPO)/releases/latest" 2>/dev/null | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | tr -d 'v' || echo "0.2.0")
+
+# 确定 llama.cpp 包名 (riscv64 通用版，不含 ohos)
+# 格式: spacemit-llama.cpp.{arch}.{version}.tar.gz
+LLAMA_ARCH_PKG   = riscv64
+LLAMA_PKG_NAME   = spacemit-llama.cpp.$(LLAMA_ARCH_PKG).$(LLAMA_VERSION).tar.gz
+LLAMA_DOWNLOAD_URL = $(LLAMA_BASE_URL)/v$(LLAMA_VERSION)/$(LLAMA_PKG_NAME)
+
+download-hub-assets:
+	@printf '$(YELLOW)🌐 检查 Hub 资产...$(NC)\n'
+	@# 1) spacemit-llama.cpp (仅 riscv64)
+	@if [ ! -d "$(LLAMA_DEST_DIR)/bin" ] || [ ! -d "$(LLAMA_DEST_DIR)/lib" ]; then \
+		printf '  $(CYAN)→$(NC) 下载 spacemit-llama.cpp v$(LLAMA_VERSION) ($(LLAMA_ARCH_PKG))...\n'; \
+		mkdir -p "$(LLAMA_DEST_DIR)"; \
+		curl -fSL --progress-bar \
+			"$(LLAMA_DOWNLOAD_URL)" \
+			-o /tmp/$(LLAMA_PKG_NAME) \
+		&& tar -xzf /tmp/$(LLAMA_PKG_NAME) -C "$(LLAMA_DEST_DIR)" --strip-components=1 \
+		&& rm -f /tmp/$(LLAMA_PKG_NAME) \
+		&& printf '  $(GREEN)✅$(NC) spacemit-llama.cpp 安装完成\n'; \
+	else \
+		printf '  $(GREEN)✅$(NC) spacemit-llama.cpp 已存在\n'; \
+	fi
+	@# 2) LLM 模型
+	@if [ ! -f "$(MODEL_DEST_FILE)" ]; then \
+		printf '  $(CYAN)→$(NC) 下载 LLM 模型 $(MODEL_FILE)...\n'; \
+		mkdir -p "$(MODEL_DEST_DIR)"; \
+		curl -fSL --progress-bar \
+			"$(MODEL_BASE_URL)/$(MODEL_FILE)" \
+			-o "$(MODEL_DEST_FILE)" \
+		&& printf '  $(GREEN)✅$(NC) LLM 模型下载完成 ($(MODEL_FILE))\n'; \
+	else \
+		printf '  $(GREEN)✅$(NC) LLM 模型已存在 ($(MODEL_FILE))\n'; \
+	fi
+	@printf '\n'
+
+# ============================================================
+# Hub 编译
+# ============================================================
+hub_app: $(HUB_APP_BIN)
+	@printf '$(GREEN)│  ✅ Hub     :: hub_app    完成$(NC)\n'
+	@printf '$(GREEN)│     路径: $(HUB_APP_BIN)$(NC)\n'
+	@if [ -f "$(HUB_APP_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_APP_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+$(HUB_APP_BIN): $(HUB_APP_GO_FILES)
+	@echo "$(CYAN)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(CYAN),🔨 Hub     :: hub_app    (Go))"
+	@mkdir -p $(HUB_APP_DIR)/bin
+	@cd $(HUB_APP_DIR) && \
+		CGO_ENABLED=$(CGO_ENABLED) \
+		GOARCH=$(GOARCH) GOOS=$(GOOS) \
+		$(GO) build -v -tags 'sqlite_fts5' $(LDFLAGS_GO) -o $@ ./cmd/hub
+
+hub_ai: $(HUB_AI_BIN)
+	@printf '$(GREEN)│  ✅ Hub     :: hub_ai     完成$(NC)\n'
+	@printf '$(GREEN)│     路径: $(HUB_AI_BIN)$(NC)\n'
+	@if [ -f "$(HUB_AI_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_AI_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+# cmake-stamp: 仅在 CMakeLists.txt mtime 更新时重新 configure
+# 关键修复: 绝不在错误目录 touch .o 文件 — 之前会污染源时间戳
+$(HUB_AI_BIN): $(HUB_AI_BUILD)/.cmake-stamp
+	@echo "$(CYAN)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(CYAN),🔨 Hub     :: hub_ai     (C++))"
+	@cd $(HUB_AI_BUILD) && $(MAKE) -j$$(nproc)
+
+$(HUB_AI_BUILD)/.cmake-stamp: $(HUB_AI_DIR)/CMakeLists.txt $(HUB_AI_CONFIG) $(HUB_AI_SRC_FILES) | $(HUB_AI_BUILD)
+	@echo "$(call banner-print,$(YELLOW),⚙️        :: cmake configure)"
+	@cd $(HUB_AI_BUILD) && rm -f CMakeCache.txt CMakeFiles/hub_ai.dir/flags.make 2>/dev/null || true
+	cd $(HUB_AI_BUILD) && cmake .. \
+		-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
+		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+	@touch "$@"
+
+$(HUB_AI_BUILD):
+	@mkdir -p $@
+
+# ============================================================
+# Web (Hub 专用)
+# ============================================================
+web:
+	@if [ ! -d "$(HUB_WEB_DIR)" ]; then \
+		echo "$(RED)❌ Web UI 目录不存在: $(HUB_WEB_DIR)$(NC)"; exit 1; \
+	fi
+	@echo "📦 安装 Web UI 依赖..."
+	@cd $(HUB_WEB_DIR) && npm install --no-audit --no-fund
+	@printf '$(GREEN)✅ 依赖安装完成$(NC)\n'
+
+WEB_OUT_DIR := $(DIST_DIR)/$(HUB_PKG_NAME)/web
+WEB_X86_OUT_DIR := $(DIST_DIR)/web-x86
+WEB_STAMP   := $(CURDIR)/.web.stamp
+
+# web-copy 默认拷贝到 RISC-V64 包目录 (向后兼容 make hub)
+web-copy: $(WEB_TS_FILES)
+	@printf '$(BLUE)📦 构建 + 拷贝 web (增量)$(NC)\n'
+	@if [ ! -d "$(HUB_WEB_DIR)" ]; then \
+		echo "  $(YELLOW)⚠️  跳过 (Web 目录不存在)$(NC)"; \
+	else \
+		if [ ! -d "$(HUB_WEB_DIR)/node_modules" ]; then \
+			echo "  $(YELLOW)⚠️  node_modules 不存在，先安装依赖...$(NC)"; \
+			cd $(HUB_WEB_DIR) && npm install --no-audit --no-fund --ignore-scripts; \
+		fi; \
+		cd $(HUB_WEB_DIR) && npx vite build 2>&1 | tail -5 || { \
+			echo "  $(RED)❌ Web 构建失败$(NC)"; exit 1; \
+		}; \
+		mkdir -p $(WEB_OUT_DIR); \
+		rm -rf $(WEB_OUT_DIR)/* 2>/dev/null || true; \
+		cp -r $(HUB_WEB_DIR)/dist/* $(WEB_OUT_DIR)/; \
+		echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_OUT_DIR)"; \
+	fi
+	@touch $(WEB_STAMP)
+
+# web-copy-x86: x86 专用, 拷贝到 x86 分发包目录
+# 注: web 是纯静态资源 (HTML/JS/CSS), x86/riscv64 共用同一份构建产物
+web-copy-x86: $(WEB_TS_FILES)
+	@printf '$(BLUE)📦 拷贝 web → $(HUB_X86_PKG_NAME) (复用已构建 dist)$(NC)\n'
+	@if [ ! -d "$(WEB_OUT_DIR)" ] || [ -z "$$(ls -A $(WEB_OUT_DIR) 2>/dev/null)" ]; then \
+		echo "  $(YELLOW)⚠️  $(WEB_OUT_DIR) 为空, 先 make web-copy 构建 web$(NC)"; \
+	else \
+		mkdir -p $(WEB_X86_OUT_DIR); \
+		rm -rf $(WEB_X86_OUT_DIR)/* 2>/dev/null || true; \
+		cp -r $(WEB_OUT_DIR)/* $(WEB_X86_OUT_DIR)/; \
+		echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(WEB_X86_OUT_DIR) ($$(du -sh $(WEB_OUT_DIR) | cut -f1), $$(find $(WEB_OUT_DIR) -type f | wc -l) 个文件)"; \
+	fi
+
+# ============================================================
+# Hub 打包 (顶级 + 独立)
+# ============================================================
+hub: dist-hub ## 编译 + 打包 hub 分发包
+
+dist-hub: check-env download-hub-assets hub_app hub_ai web-copy
+	@printf '$(BLUE)'
+	@echo "  ╔═══════════════════════════════════════════════════════════════╗"
+	@echo "  ║  📦 打包 hub 分发包                                     ║"
+	@echo "  ╚═══════════════════════════════════════════════════════════════╝"
+	@printf '$(NC)\n'
+	@bash $(TPL_DIR)/pack-hub.sh \
+		"$(HUB_PKG_DIR)" \
+		"$(HUB_APP_BIN)" \
+		"$(HUB_AI_BIN)" \
+		"$(HUB_AI_CONFIG)" \
+		"$(HUB_DIR)" \
+		"$(HUB_AI_DIR)" \
+		"$(HUB_LLAMA_DIR)" \
+		"$(HUB_ORT_DIR)" \
+		"$(TPL_DIR)" \
+		"$(DIST_DIR)" \
+		"$(HUB_MODELS_DIR)" \
+		"$(HUB_PKG_NAME)" \
+		"$(VERSION)" \
+		"$(GIT_COMMIT)" \
+		"$(TIMESTAMP)" \
+		"$(BUILD_USER)" \
+		"$(BUILD_HOST)" \
+		"$(GOOS)" \
+		"$(GOARCH)" \
+		"$(TPL_DIR)/sync-models.sh" \
+		"$(HUB_APP_DIR)"
+	@printf '$(GREEN)✅ Hub 构建完成: $(HUB_PKG_DIR)/$(NC)\n'
+
+# ============================================================
+# Worker 编译
+# ============================================================
+worker_app: $(WORKER_APP_BIN)
+	@printf '$(GREEN)│  ✅ Worker  :: worker_app 完成$(NC)\n'
+	@printf '$(GREEN)│     路径: $(WORKER_APP_BIN)$(NC)\n'
+	@if [ -f "$(WORKER_APP_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(WORKER_APP_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+$(WORKER_APP_BIN): $(WORKER_APP_GO_FILES)
+	@echo "$(MAGENTA)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(MAGENTA),🔨 Worker  :: worker_app (Go))"
+	@mkdir -p $(WORKER_APP_DIR)/bin
+	@cd $(WORKER_APP_DIR) && \
+		CGO_ENABLED=$(CGO_ENABLED) \
+		GOARCH=$(GOARCH) GOOS=$(GOOS) \
+		$(GO) build -tags 'sqlite_fts5' $(LDFLAGS_WORKER) -o $@ ./cmd
+
+# go2rtc: 直接使用 prebuilt RISC-V64 二进制 (不再用 go build 编译)
+go2rtc: $(WORKER_GO2RTC_BIN)
+	@printf '$(GREEN)│  ✅ Worker  :: go2rtc     完成 (prebuilt)$(NC)\n'
+	@printf '$(GREEN)│     路径: $(WORKER_GO2RTC_BIN)$(NC)\n'
+	@if [ -f "$(WORKER_GO2RTC_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(WORKER_GO2RTC_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+# 验证 prebuilt go2rtc 二进制
+$(WORKER_GO2RTC_BIN):
+	@echo "$(MAGENTA)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(MAGENTA),🔍 Worker  :: go2rtc     (prebuilt verify))"
+	@if [ ! -f "$(WORKER_GO2RTC_BIN)" ]; then \
+		echo "  $(RED)❌ go2rtc prebuilt 二进制不存在: $(WORKER_GO2RTC_BIN)$(NC)"; \
+		echo "  请将 RISC-V64 编译的 go2rtc 放入 third_party/go2rtc/bin/"; \
+		exit 1; \
+	fi
+	@chmod +x $(WORKER_GO2RTC_BIN)
+	@if file $(WORKER_GO2RTC_BIN) | grep -q "ELF"; then \
+		echo "  $(GREEN)✅$(NC) go2rtc ELF 可执行文件就绪"; \
+	else \
+		echo "  $(YELLOW)⚠️$(NC) go2rtc 不是 ELF 格式, 请确认是 RISC-V64/Linux 二进制"; \
+	fi
+
+# qdrant: 向量数据库, 直接使用 prebuilt 二进制
+qdrant: $(WORKER_QDRANT_BIN)
+	@printf '$(GREEN)│  ✅ Worker  :: qdrant     完成 (prebuilt)$(NC)\n'
+	@printf '$(GREEN)│     路径: $(WORKER_QDRANT_BIN)$(NC)\n'
+	@if [ -f "$(WORKER_QDRANT_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(WORKER_QDRANT_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+# 验证 prebuilt qdrant 二进制
+$(WORKER_QDRANT_BIN):
+	@echo "$(MAGENTA)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(MAGENTA),🔍 Worker  :: qdrant     (prebuilt verify))"
+	@if [ ! -f "$(WORKER_QDRANT_BIN)" ]; then \
+		echo "  $(RED)❌ qdrant prebuilt 二进制不存在: $(WORKER_QDRANT_BIN)$(NC)"; \
+		echo "  请从 https://github.com/qdrant/qdrant/releases 下载 RISC-V64 二进制"; \
+		echo "  并放入 third_party/qdrant/bin/qdrant"; \
+		exit 1; \
+	fi
+	@chmod +x $(WORKER_QDRANT_BIN)
+	@if file $(WORKER_QDRANT_BIN) | grep -q "ELF"; then \
+		echo "  $(GREEN)✅$(NC) qdrant ELF 可执行文件就绪"; \
+	else \
+		echo "  $(YELLOW)⚠️$(NC) qdrant 不是 ELF 格式, 请确认是 RISC-V64/Linux 二进制"; \
+	fi
+
+# ============================================================
+# Worker 打包 (顶级 + 独立)
+#
+# 别名关系 (2026-08-18 加注释):
+#   make worker     = make dist-worker   (用户友好别名)
+#   make dist-worker                      (规范名, 给自动化用)
+# 两者执行等价, 都会调用 templates/pack-worker.sh
+#
+# 设计 (与 hub dist-hub 对齐, 2026-08-18 修复):
+#   - 不使用 stamp 机制 (hub 段也是直接 bash, 不引入 stamp)
+#   - 不在 Makefile 层做 WORKER_PKG_DIR 前置: pack-worker.sh 内部
+#     已 mkdir -p (与 hub/pack-hub.sh 一致)
+#   - worker 与 dist-worker 都收敛到同一条 bash 命令
+#     用户每次都拿到全新分发包 (避免 stale .stamp)
+# ============================================================
+worker dist-worker: check-env worker_app go2rtc qdrant ## 编译 + 打包 worker 分发包
+	@printf '$(BLUE)'
+	@echo "  ╔═══════════════════════════════════════════════════════════════╗"
+	@echo "  ║  📦 打包 worker 分发包                                   ║"
+	@echo "  ╚═══════════════════════════════════════════════════════════════╝"
+	@printf '$(NC)\n'
+	@rm -rf $(WORKER_PKG_DIR)
+	@mkdir -p $(WORKER_PKG_DIR)
+	@bash $(TPL_DIR)/pack-worker.sh \
+		"$(WORKER_PKG_DIR)" \
+		"$(WORKER_APP_BIN)" \
+		"$(WORKER_GO2RTC_BIN)" \
+		"$(WORKER_QDRANT_BIN)" \
+		"$(WORKER_DIR)" \
+		"$(WORKER_APP_DIR)" \
+		"$(TPL_DIR)" \
+		"$(WORKER_MODELS_DIR)" \
+		"$(WORKER_PKG_NAME)" \
+		"$(VERSION)" \
+		"$(GIT_COMMIT)" \
+		"$(TIMESTAMP)" \
+		"$(BUILD_USER)" \
+		"$(BUILD_HOST)" \
+		"$(GOOS)" \
+		"$(GOARCH)"
+	@printf '$(GREEN)✅ Worker 分发包完成: $(WORKER_PKG_DIR)/$(NC)\n'
+
+# ============================================================
+# Hub x86_64 (x64) 编译
+#
+# 说明:
+#   - 基于 src/rivision_hub_x86
+#   - hub_ai 需要 x64 版本的 llama-server
+#   - llama-server 使用 third_party/llama.cpp/build/bin/llama-server (已编译)
+#   - hub_ai 配置已禁用 SpacemiT 特定功能 (TCM, NPU 核心亲和性)
+# ============================================================
+
+# x64 配置: 强制 GOARCH=amd64
+# 注意: hub_x64 目标允许 amd64 编译 (不同于 riscv64 部署目标的限制)
+HUB_X64_GOARCH := amd64
+HUB_X64_GOOS   := linux
+
+hub_x64_app: $(HUB_X86_APP_BIN)
+	@printf '$(GREEN)│  ✅ Hub x64 :: hub_app     完成$(NC)\n'
+	@printf '$(GREEN)│     路径: $(HUB_X86_APP_BIN)$(NC)\n'
+	@if [ -f "$(HUB_X86_APP_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_X86_APP_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+$(HUB_X86_APP_BIN): $(HUB_X86_APP_GO_FILES)
+	@echo "$(CYAN)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(CYAN),🔨 Hub x64 :: hub_app     (Go amd64))"
+	@mkdir -p $(HUB_X86_APP_DIR)/bin
+	@cd $(HUB_X86_APP_DIR) && \
+		CGO_ENABLED=$(CGO_ENABLED) \
+		GOARCH=$(HUB_X64_GOARCH) GOOS=$(HUB_X64_GOOS) \
+		$(GO) build -v -tags 'sqlite_fts5' $(LDFLAGS_GO) -o $@ ./cmd/hub
+
+hub_x64_ai: $(HUB_X86_AI_BIN)
+	@printf '$(GREEN)│  ✅ Hub x64 :: hub_ai      完成$(NC)\n'
+	@printf '$(GREEN)│     路径: $(HUB_X86_AI_BIN)$(NC)\n'
+	@if [ -f "$(HUB_X86_AI_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_X86_AI_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+$(HUB_X86_AI_BIN): $(HUB_X86_AI_BUILD)/.cmake-stamp
+	@echo "$(CYAN)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(CYAN),🔨 Hub x64 :: hub_ai      (C++ x86_64))"
+	@cd $(HUB_X86_AI_BUILD) && $(MAKE) -j$$(nproc)
+
+$(HUB_X86_AI_BUILD)/.cmake-stamp: $(HUB_X86_AI_DIR)/CMakeLists.txt $(HUB_X86_AI_CONFIG) $(HUB_X86_AI_SRC_FILES) | $(HUB_X86_AI_BUILD)
+	@echo "$(call banner-print,$(YELLOW),⚙️        :: cmake configure (x86_64))"
+	@cd $(HUB_X86_AI_BUILD) && rm -f CMakeCache.txt CMakeFiles/hub_ai.dir/flags.make 2>/dev/null || true
+	cd $(HUB_X86_AI_BUILD) && cmake .. \
+		-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
+		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+	@touch "$@"
+
+$(HUB_X86_AI_BUILD):
+	@mkdir -p $@
+
+# 验证 llama-server x64 二进制
+llama-server-x64: $(HUB_X86_LLAMA_BIN)
+	@printf '$(GREEN)│  ✅ Hub x64 :: llama-server (prebuilt x86_64)$(NC)\n'
+	@printf '$(GREEN)│     路径: $(HUB_X86_LLAMA_BIN)$(NC)\n'
+	@if [ -f "$(HUB_X86_LLAMA_BIN)" ]; then printf '$(GREEN)│     大小: %s$(NC)\n' "$$(du -sh $(HUB_X86_LLAMA_BIN) | cut -f1)"; fi
+	@echo "$(GREEN)└$(BANNER_LINE)┘$(NC)"
+
+$(HUB_X86_LLAMA_BIN):
+	@echo "$(MAGENTA)$(BANNER_TOP)$(NC)"
+	@echo "$(call banner-print,$(MAGENTA),🔍 Hub x64 :: llama-server (verify x86_64))"
+	@if [ ! -f "$(HUB_X86_LLAMA_BIN)" ]; then \
+		echo "  $(RED)❌ llama-server x86_64 二进制不存在: $(HUB_X86_LLAMA_BIN)$(NC)"; \
+		echo "  请先编译 llama.cpp"; \
+		exit 1; \
+	fi
+	@ARCH=$$(file $(HUB_X86_LLAMA_BIN) | grep -oE 'x86-64|x86_64|amd64' || echo "unknown"); \
+	echo "  $(GREEN)✅$(NC) llama-server 架构: $$ARCH"; \
+	if file $(HUB_X86_LLAMA_BIN) | grep -q "ELF.*x86-64"; then \
+		echo "  $(GREEN)✅$(NC) llama-server 是 x86_64 ELF 格式"; \
+	else \
+		echo "  $(YELLOW)⚠️$(NC) llama-server 不是 x86_64 格式"; \
+	fi
+
+# ============================================================
+# Hub x86_64 打包
+# ============================================================
+hub_x64: check-env hub_x64_app hub_x64_ai llama-server-x64 web-copy-x86 dist-hub_x64
+	@printf '$(GREEN)✅ Hub x86_64 构建完成: $(HUB_X86_PKG_DIR)/$(NC)\n'
+
+dist-hub_x64: check-env hub_x64_app hub_x64_ai llama-server-x64 web-copy-x86
+	@printf '$(BLUE)'
+	@echo "  ╔═══════════════════════════════════════════════════════════════╗"
+	@echo "  ║  📦 打包 hub x86_64 分发包                              ║"
+	@echo "  ╚═══════════════════════════════════════════════════════════════╝"
+	@printf '$(NC)\n'
+	@rm -rf $(HUB_X86_PKG_DIR)
+
+	# pack-hub.sh 已支持 x86 (路径探测 + 架构无关的步骤都用 [ -d ] 守卫)
+	# HUB_LLAMA_BIN (参数 $22) 显式传入 build/bin/llama-server
+	@bash $(TPL_DIR)/pack-hub.sh \
+		"$(HUB_X86_PKG_DIR)" \
+		"$(HUB_X86_APP_BIN)" \
+		"$(HUB_X86_AI_BIN)" \
+		"$(HUB_X86_AI_CONFIG)" \
+		"$(HUB_X86_DIR)" \
+		"$(HUB_X86_AI_DIR)" \
+		"$(HUB_X86_LLAMA_DIR)" \
+		"" \
+		"$(TPL_DIR)" \
+		"$(DIST_DIR)" \
+		"$(HUB_X86_MODELS_DIR)" \
+		"$(HUB_X86_PKG_NAME)" \
+		"$(VERSION)" \
+		"$(GIT_COMMIT)" \
+		"$(TIMESTAMP)" \
+		"$(BUILD_USER)" \
+		"$(BUILD_HOST)" \
+		"linux" \
+		"amd64" \
+		"$(TPL_DIR)/sync-models.sh" \
+		"$(HUB_X86_APP_DIR)" \
+		"$(HUB_X86_LLAMA_BIN)"
+
+	# web-copy-x86 已在 WEB_X86_OUT_DIR 准备好, 这里只复制到最终目录
+	@printf '$(BLUE)📦 拷贝 web → $(HUB_X86_PKG_NAME) (复用已构建 dist)$(NC)\n'
+	@if [ ! -d "$(WEB_X86_OUT_DIR)" ] || [ -z "$$(ls -A $(WEB_X86_OUT_DIR) 2>/dev/null)" ]; then \
+		echo "  $(YELLOW)⚠️  $(WEB_X86_OUT_DIR) 为空, 先 make web-copy 构建 web$(NC)"; \
+	else \
+		mkdir -p $(HUB_X86_PKG_DIR)/web; \
+		rm -rf $(HUB_X86_PKG_DIR)/web/* 2>/dev/null || true; \
+		cp -r $(WEB_X86_OUT_DIR)/* $(HUB_X86_PKG_DIR)/web/; \
+		echo "  $(GREEN)✅ Web 拷贝完成:$(NC) $(HUB_X86_PKG_DIR)/web ($$(du -sh $(WEB_X86_OUT_DIR) | cut -f1), $$(find $(WEB_X86_OUT_DIR) -type f | wc -l) 个文件)"; \
+	fi
+
+	# x86 特定: 拷贝 spdlog (RISC-V64 不需要)
+	@echo "  📦 [x86 特定] 拷贝 spdlog 第三方库..."
+	@if [ -d "$(HUB_X86_AI_DIR)/third_party/spdlog" ]; then \
+		mkdir -p $(HUB_X86_PKG_DIR)/third_party; \
+		cp -r $(HUB_X86_AI_DIR)/third_party/spdlog $(HUB_X86_PKG_DIR)/third_party/ 2>/dev/null || true; \
+	fi
+
 	@echo ""
-	@echo "变量:"
-	@echo "  PACKAGE        - 打包内容 (all|host|node|node_llama|node_yolo|node_all)"
-	@echo "  VERSION        - 版本号 (默认: git tag)"
-	@echo "  NODE_PROFILE   - 节点配置 (riscv_b|riscv_b_llama|riscv_b_yolo)"
+	@printf '$(GREEN)╔═══════════════════════════════════════════════════════════════╗\n'
+	@printf '║  ✅ Hub x86_64 分发包完成                                         ║\n'
+	@printf '╚═══════════════════════════════════════════════════════════════╝$(NC)\n'
 	@echo ""
-	@echo "示例:"
-	@echo "  make                                         # 完整 K3 发布 (host + node)"
-	@echo "  make release PACKAGE=host                    # 只打包主机端"
-	@echo "  make release PACKAGE=node                    # 完整 node (yolo+llama)"
-	@echo "  make release PACKAGE=node_llama              # 仅 VLM 节点"
-	@echo "  make release PACKAGE=node_yolo               # 仅 YOLO 节点"
-	@echo "  make release PACKAGE=node_all                # 3种节点全打包"
-	@echo "  make yolo-server node               # 编译 yolo + 打包 node"
-	@echo ""
+	@echo "  分发包: $(HUB_X86_PKG_DIR)"
+	@echo "  启动方式:"
+	@echo "    cd $(HUB_X86_PKG_DIR) && sudo ./install.sh"
+
+# ============================================================
+# 清理
+# ============================================================
+clean: clean-hub clean-worker
+
+clean-hub:
+	@printf '$(BLUE)🧹 清理 hub 产物...$(NC)\n'
+	@rm -rf $(HUB_APP_DIR)/bin
+	@rm -rf $(HUB_AI_BUILD)
+	@rm -rf $(HUB_PKG_DIR)
+	@printf '$(GREEN)✅ hub 清理完成$(NC)\n'
+
+clean-hub_x86:
+clean-hub_x64:
+	@printf '$(BLUE)🧹 清理 hub x86_64 产物...$(NC)\n'
+	@rm -rf $(HUB_X86_APP_DIR)/bin
+	@rm -rf $(HUB_X86_AI_BUILD)
+	@rm -rf $(HUB_X86_PKG_DIR)
+	@printf '$(GREEN)✅ hub x86_64 清理完成$(NC)\n'
+
+clean-worker:
+	@printf '$(BLUE)🧹 清理 worker 产物...$(NC)\n'
+	@rm -rf $(WORKER_APP_DIR)/bin
+	@rm -rf $(WORKER_PKG_DIR)
+	@printf '$(GREEN)✅ worker 清理完成$(NC)\n'
+
+clean-all:
+	@printf '$(BLUE)🧹 清理 build 全部产物...$(NC)\n'
+	@rm -rf $(HUB_APP_DIR)/bin
+	@rm -rf $(HUB_AI_BUILD)
+	@rm -rf $(HUB_X86_APP_DIR)/bin
+	@rm -rf $(HUB_X86_AI_BUILD)
+	@rm -rf $(WORKER_APP_DIR)/bin
+	@rm -rf $(DIST_DIR)
+	@rm -f $(FIX_MTIME_DONE)
+	@printf '$(GREEN)✅ build 全部清理完成$(NC)\n'
+
+# ============================================================
+# 维护: 修复未来 mtime (手动触发)
+# ============================================================
+fix-mtime: $(FIX_MTIME_DONE)
+	@printf '$(GREEN)✅ mtime 修复完成$(NC)\n'

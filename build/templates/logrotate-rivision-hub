@@ -1,0 +1,35 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  rivision-hub 日志轮转 (bug #disk-full-crash-loop, 2026-11-04)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+#  背景:
+#    与 Worker 侧同源的问题 —— 发行版默认 logrotate 是 "weekly / rotate 4",
+#    意味着**单个日志文件可以无限涨到 20G+**, 4 份峰值 ~80G.
+#    70 节点正是这样把 117G 分区写满的.
+#
+#  本文件解决 hub_app 自己的日志 ($INSTALL_DIR/logs/*.log):
+#    - 单文件超过 50M 即轮转 (不再等"第二天")
+#    - 保留 7 天 + gzip 压缩
+#
+#  ★ 为什么需要 size 而不只是 daily:
+#    日志量随推理/摄像头负载剧烈波动. 纯 daily 在"一天写 170M"时仍会占满磁盘;
+#    size + daily 双保险, 保证**任何**单文件都不会无限涨.
+#
+#  ★ copytruncate:
+#    保持 inode 不变 (进程已打开 fd), 无需重启进程, 且不丢日志.
+# ─────────────────────────────────────────────────────────────────────────────
+
+/opt/rivision/rivision-hub/logs/*.log {
+    daily
+    size 50M
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su bianbu bianbu
+    dateext
+    dateformat -%Y%m%d
+    create 0644 bianbu bianbu
+}

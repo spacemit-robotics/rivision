@@ -1,0 +1,69 @@
+# hub_ai configuration
+llama_server_port: 9090
+log_level: debug
+
+# SpacemiT TCM (Tightly-Coupled Memory) handling for IME sync.
+# Symptom addressed: "ime.cpp:1696 wait tcm buffer failed" -> SIGABRT
+# when llama-server is started while stale TCM blocks are still held by a
+# previously-killed llama-server (libime does NOT auto-release TCM on
+# SIGKILL/SIGABRT exit, so the new process deadlocks at IME sync).
+#
+# When auto_clear=true, hub_ai will run `spacemit-tcm-smi -c` to force-release
+# stale blocks ONLY IF:
+#   1. llama-server failed to become healthy within detect_window_sec, AND
+#   2. TCM is fully occupied (`spacemit-tcm-smi -v` reports available_blocks=0/N).
+# This avoids stomping on other tenants of the same SoC.
+#
+# Set auto_clear=false to disable the auto-clear entirely (use if you've
+# confirmed no concurrent TCM consumers).
+tcm:
+  auto_clear: true
+  detect_window_sec: 30
+  clear_timeout_ms: 5000
+  smi_path: ""                 # empty = auto-detect via $PATH / well-known paths
+
+model:
+  enable: true
+  model_path: ./models/llm/Qwen3-0.6B-Q4_K_M.gguf
+  threads: 8
+  # ★ FIX (2026-10-21, P0 context-overflow):
+  #   原 4096 太小: 10 个 agent tool schema + system prompt 静态占用 5319 tokens,
+  #   PreRouter fallthrough 路径 (16% 请求) 必触发 400 exceed_context_size_error.
+  #   Qwen3-0.6B 原生支持 32K context, 4096 严重浪费.
+  #   扩到 8192 后: 静态 prompt 占用 65%, 留 2873 tokens 给 history + 输出.
+  #   每 1K context 增 ~0.5MB KV cache, 8192 比 4096 仅多 ~2MB, 内存可忽略.
+  #
+  # ★ FIX (2026-10-21, P0 #false-ctx-overflow-reject): 8192 → 16384.
+  #   根因: chat 层 budget 估算按**字节数**统计 (len() 返回字节, 中文 3 字节/字),
+  #     静态开销被高估 ~3 倍; 且 system prompt 与 tools 双重冗余
+  #     (同一批 agent 描述发两遍). 二者叠加使 budget 估算恒超限,
+  #     导致用户输入 "你好" (2 字符) 也被判定为"消息过长"而拒绝.
+  #   修复: chat 层改为按 rune 统计 + 中英分权 + forceAgent 裁剪 system prompt
+  #     (见 internal/chat/router.go). 此处同步扩容到 16K, 与 chat 层
+  #     llmCtxSizeBudget=16384 保持一致 (两处必须同步, 否则真实溢出).
+  #   16K 下静态开销仅占 ~17%, 留足 history 空间.
+  context_length: 16384
+  parallel: 1
+  batch_size: 512
+  temperature: 0.7
+  max_tokens: 512
+  top_p: 0.9
+  # NPU cores for Text GGUF (llama.cpp) via SPACEMIT_PERFER_CORE_ID env var.
+  # Core allocation on SpacemiT K3 A100 (16 cores total):
+  #   Cores 0-7:   System / Vision ONNX (reserved)
+  #   Cores 8-15:  Text GGUF (llama.cpp) — hub_ai uses all 8 NPU cores
+  # Matching worker_ai defaults (config.c: text_core_affinity default).
+  # threads=4 means 4 parallel GGML operations on NPU cores 8,9,10,11.
+  npu_cores: "8,9,10,11,12,13,14,15"
+
+startup_timeout_ms: 120000
+health_check_ms: 5000
+max_restart_attempts: 3
+timeout_ms: 30000
+
+# llama-server binary: auto-detected by findBinary() from common paths.
+# ld_library_path: inherited from systemd Environment= in rivision-hub-ai.service,
+# not configured here. This is the recommended production setup (one config point).
+# For dev builds without systemd, set: ld_library_path: ./third_party/spacemit-llama.cpp/lib
+binary_path: /opt/rivision/rivision-hub/bin/llama-server
+# ld_library_path: /opt/rivision/rivision-hub/lib  # inherited from systemd
