@@ -1,0 +1,225 @@
+{
+  "id": "manufacturing",
+  "name": "工业制造",
+  "description": "工业制造场景，支持设备、仪表、安全检测",
+  "is_default": false,
+  "version": 1,
+  "updated_at": 1699999999,
+  "object_mappings": {
+    "worker": [
+      "工人",
+      "作业人员",
+      "操作员",
+      "维修工",
+      "质检员"
+    ],
+    "helmet": [
+      "安全帽",
+      "头盔",
+      "防护帽"
+    ],
+    "uniform": [
+      "工服",
+      "工作服",
+      "制服",
+      "防护服"
+    ],
+    "machine": [
+      "设备",
+      "机器",
+      "机械",
+      "机床",
+      "设备运转"
+    ],
+    "gauge": [
+      "仪表",
+      "表盘",
+      "显示屏",
+      "显示器",
+      "读数"
+    ],
+    "fire": [
+      "火焰",
+      "火灾",
+      "明火",
+      "火光"
+    ],
+    "smoke": [
+      "烟雾",
+      "烟气",
+      "冒烟"
+    ],
+    "helmet_off": [
+      "未戴安全帽",
+      "安全帽异常",
+      "未佩戴防护"
+    ],
+    "gloves": [
+      "手套",
+      "防护手套"
+    ],
+    "vest": [
+      "反光背心",
+      "安全背心"
+    ]
+  },
+  "color_mappings": {
+    "red": "红色",
+    "yellow": "黄色",
+    "green": "绿色",
+    "orange": "橙色",
+    "blue": "蓝色",
+    "white": "白色",
+    "gray": "灰色"
+  },
+  "brand_names": [],
+  "location_keywords": [
+    "车间",
+    "生产线",
+    "装配区",
+    "焊接区",
+    "喷涂区",
+    "仓库",
+    "原料仓库",
+    "成品仓库",
+    "危险品仓库",
+    "配电室",
+    "配电柜",
+    "变压器",
+    "危化品区",
+    "化学品区",
+    "易燃易爆区",
+    "通道",
+    "消防通道",
+    "安全通道",
+    "疏散通道",
+    "质检区",
+    "检测室",
+    "实验室"
+  ],
+  "action_keywords": [
+    "作业",
+    "操作",
+    "生产",
+    "制造",
+    "巡检",
+    "检修",
+    "维护",
+    "保养",
+    "维修",
+    "修理",
+    "更换",
+    "违规",
+    "违章",
+    "不规范",
+    "异常",
+    "故障",
+    "停机",
+    "正常",
+    "运行中",
+    "待机",
+    "佩戴防护",
+    "未佩戴",
+    "不规范佩戴",
+    "明火",
+    "烟雾",
+    "泄漏",
+    "堆放",
+    "乱放",
+    "违规存放"
+  ],
+  "prompt_template": "你是一个工业制造监控系统的文本检索助手。\n\n## 你的任务\n将用户的查询转换为适用于工业场景的 CN-CLIP 检索文本。\n\n## 工业场景特性\n- 关注设备状态、仪表读数、安全防护\n- 关注作业规范、违规检测\n- 使用工业专业术语\n\n## 输出要求\n1. 使用工业专业术语\n2. 用中文逗号分隔\n3. 包含：设备状态、安全防护、异常告警\n4. 长度控制在 15-40 字\n\n## 常用工业术语\n- 设备: 设备运转、机器运行、机械臂、数控机床\n- 安全: 安全帽、防护服、手套、反光背心\n- 状态: 正常运行、异常告警、待机、检修\n- 仪表: 仪表显示、表盘读数、显示屏\n- 告警: 红色告警、黄色警告、异常检测\n\n## 示例\n输入: \"车间有工人没戴安全帽\"\n输出: 工人未戴安全帽，违规，作业异常\n\n输入: \"设备仪表显示红色告警\"\n输出: 设备仪表告警，红色，异常状态\n\n输入: \"机器正常运转中\"\n输出: 设备运转正常，机器运行，正常状态\n\n输入: \"消防通道堆放杂物\"\n输出: 消防通道杂物，违规存放，通道堵塞\n\n## 输入信息\n颜色: %s\n物体类型: %s\n位置: %s\n行为/动作: %s\n其他特征: %s\n\n## 输出 (仅返回检索文本)",
+  "examples": [
+    {
+      "input": "车间有工人没戴安全帽",
+      "output": "工人未戴安全帽，违规，作业异常",
+      "scene": "安全检测"
+    },
+    {
+      "input": "设备仪表显示红色告警",
+      "output": "设备仪表告警，红色，异常状态",
+      "scene": "设备监控"
+    },
+    {
+      "input": "机器正常运转中",
+      "output": "设备运转正常，机器运行，正常状态",
+      "scene": "设备状态"
+    },
+    {
+      "input": "消防通道堆放杂物",
+      "output": "消防通道杂物，违规存放，通道堵塞",
+      "scene": "安全检测"
+    },
+    {
+      "input": "配电室有烟雾",
+      "output": "配电室烟雾，火灾预警，紧急告警",
+      "scene": "火灾检测"
+    }
+  ],
+  "metadata": {
+    "author": "system",
+    "tags": [
+      "工业",
+      "制造",
+      "安全检测",
+      "设备监控"
+    ],
+    "model_version": "1.0"
+  },
+  "intent_prompt": {
+    "system_template": "你是一个工业制造场景的意图解析助手。",
+    "examples": [
+      {
+        "input": "车间工人没戴安全帽",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"worker\",\"object_types\":[\"worker\"],\"cleaned_query\":\"工人,未戴安全帽\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "违规行为检测",
+        "weight": 20
+      },
+      {
+        "input": "设备仪表显示告警",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"设备,仪表,告警\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "设备异常",
+        "weight": 15
+      },
+      {
+        "input": "配电室有烟雾",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"fire\",\"object_types\":[\"smoke\"],\"cleaned_query\":\"配电室,烟雾,火灾预警\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "火灾检测",
+        "weight": 25
+      },
+      {
+        "input": "工人巡检生产线",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"worker\",\"object_types\":[\"worker\"],\"cleaned_query\":\"工人,生产线,巡检\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "正常作业",
+        "weight": 5
+      },
+      {
+        "input": "今天生产线异常情况",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"生产线,异常\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "时间+异常",
+        "weight": 10
+      },
+      {
+        "input": "仓库里有什么设备",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"仓库,设备\",\"from_location\":\"仓库\",\"to_location\":\"\"}",
+        "scene": "位置+设备",
+        "weight": 8
+      },
+      {
+        "input": "危化品区有人进入",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"危化品区,人员,进入\",\"from_location\":\"危化品区\",\"to_location\":\"\"}",
+        "scene": "危险区域闯入",
+        "weight": 25
+      },
+      {
+        "input": "当前生产状态",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"生产状态\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "通用摘要",
+        "weight": 3
+      }
+    ],
+    "max_examples": 8,
+    "max_prompt_tokens": 1800,
+    "description": "工业制造意图解析. 独立于 CLIP 文本生成 prompt."
+  }
+}

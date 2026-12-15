@@ -1,0 +1,54 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  /var/log 轮转加固 (bug #disk-full-crash-loop, 2026-11-04)
+#
+#  ★ 本文件**替换**发行版自带的 /etc/logrotate.d/rsyslog.
+#     (安装脚本会先备份原文件为 rsyslog.orig)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+#  事故背景:
+#    2026-11-03 22:14 ~ 11-04 09:58, 70 节点 / 分区写满 (100%),
+#    Worker 崩溃循环 11 小时.
+#    /var/log 占 53G:
+#      syslog.1 19G + kern.log.1 19G + syslog 7.3G + kern.log 7.1G
+#
+#  发行版默认配置的缺陷:
+#      rotate 4
+#      weekly          ← 一周才轮转一次!
+#      compress
+#      delaycompress   ← 上一份在下次轮转后才压缩 (⇒ 峰值同时存在 4 份未压缩)
+#
+#  在 2.85GB/天 的写入速率下:
+#    - weekly 轮转 ⇒ 单份可涨到 ~20G
+#    - rotate 4 + delaycompress ⇒ 峰值 4 × 20G = 80G
+#    ⇒ 117G 的系统盘必然被写满.
+#
+#  本文件的修复:
+#    1. **daily + size 双触发**: 每天轮转, 且单文件超 200M 立即轮转.
+#       size 是关键 —— 它保证**任何**写入速率下单个文件都不会无限涨.
+#    2. **rotate 3**: 只保留 3 份 (压缩后), 总量可控.
+#    3. **去掉 delaycompress**: 轮转后立即压缩, 避免"未压缩的旧文件"堆积.
+#    4. **copytruncate**: 保持文件 inode 不变 (rsyslog 已打开 fd),
+#       不需要 rsyslog 重启, 且不会丢日志.
+#
+#  ★ 配套: 真正的防线是 rsyslog-50-default.conf (不再双写内核日志).
+#    本文件是**兜底** —— 即使内核日志再次刷屏, 单文件也不会超过 200M.
+# ─────────────────────────────────────────────────────────────────────────────
+
+/var/log/syslog
+/var/log/mail.log
+/var/log/kern.log
+/var/log/auth.log
+/var/log/user.log
+/var/log/cron.log {
+	daily
+	size 200M
+	rotate 3
+	missingok
+	notifempty
+	compress
+	copytruncate
+	sharedscripts
+	postrotate
+		/usr/lib/rsyslog/rsyslog-rotate
+	endscript
+}

@@ -1,0 +1,335 @@
+# =============================================================================
+# rivision_hub Configuration
+# =============================================================================
+
+[server]
+  # HTTP API 端口
+  http_port = 9280
+  
+  # gRPC 端口 (可选)
+  grpc_port = 9281
+  
+  # CORS 允许的源
+  cors_allowed_origins = ["*"]
+  
+  # 请求超时 (秒)
+  # ★ P0 FIX (2026-10-08, bug #rag-write-timeout):
+  #   之前 30s 太短 — LLM summarize + generateAnswer 双调用稳定 35-40s,
+  #   HTTP server WriteTimeout 在 30s 强制关闭连接 → 客户端 "Empty reply from server".
+  #   实测: 改成 60s 后 RAG 稳定 25s 完成, 双调用场景 50s 仍有 10s buffer.
+  #
+  # ★ P0 FIX (2026-10-16, bug #report-sse-closed-too-early):
+  #   60s 仍然不够 generate_report 24h 窗口 — aggregate 96s + LLM 总结 30-60s = 130-160s.
+  #   超时会让 server 主动关闭 SSE → 浏览器原生 ReadableStream 抛
+  #   "TypeError: Error in input stream".
+  #   实测: 改成 240s 后, 24h 报告 (96s aggregate + 30-60s LLM) 完整运行.
+  #   关联: report.go collectReportData 内部 searchCtx 也已 240s, 保持对齐.
+  request_timeout = 240
+
+[worker]
+  # 最大支持的 Worker 数量
+  max_workers = 128
+  
+  # Worker API 端口 (Hub 监听 Worker 连接)
+  api_port = 18081
+  
+  # 心跳间隔 (秒)
+  heartbeat_interval = "30s"
+  
+  # 心跳超时 (秒) - 超过此时间无心跳则标记为离线
+  heartbeat_timeout = "90s"
+  
+  # Worker 认证
+  #
+  # auth_token 是 Hub 与 Worker 之间的共享密钥:
+  #   - Hub 调用 Worker 管理接口时在 X-Rivision-Service-Token 头中携带
+  #   - Worker 用 worker_app.yaml 的 worker.service_token 校验
+  #   - 两边必须一致, 否则 Worker 拒绝请求 (401)
+  #   - 环境变量覆盖: RIVISION_WORKER_SERVICE_TOKEN (Hub) / WORKER_SERVICE_TOKEN (Worker)
+  #
+  # 注意: auth_enabled 仍保留为兼容字段, 但密钥校验现在由 auth_token 是否为空决定.
+  # 留空时: 只接受"直连"的私有网段请求; 任何经过反向代理 (带 X-Forwarded-For /
+  # X-Real-IP 等头) 的请求都会被拒绝, 防止公网用户借 nginx 的 loopback 对端
+  # 冒充 Worker 上报告警. 生产部署请设置为随机长字符串.
+  auth_enabled = false
+  auth_token = ""
+
+# =============================================================================
+# OWL 媒体服务 (GB28181/ONVIF/RTSP) - 嵌入到 hub 进程
+# =============================================================================
+
+[owl]
+  # OWL 协议栈启用 (GB28181 SIP + RTSP + ONVIF)
+  enabled = true
+  
+  # GB28181 SIP 配置 (国标设备接入)
+  [owl.gb28181]
+    # SIP 服务器 ID (20位国标ID)
+    id = "34020000002000000001"
+    password = "12345678"
+    
+    # SIP 监听端口 (UDP)
+    port = 15060
+    
+    # 公网 IP (NAT 场景下填写)
+    public_ip = ""
+    
+    # Digest 认证 Realm
+    realm = "rivision-hub"
+    
+    # 心跳超时倍数
+    keepalive_timeout = 3
+    
+    # 心跳间隔 (秒)
+    keepalive_interval = 1
+    
+    # 自动注册设备
+    auto_register = true
+  
+  # RTSP 中继服务配置
+  [owl.rtsp]
+    # RTSP 监听地址 (TCP)
+    listen = ":8554"
+    
+    # 基础 URL
+    base_url = "rtsp://127.0.0.1:8554"
+    
+    # 最大流数量
+    max_streams = 2048
+    
+    # 路径前缀
+    path_prefix = "/stream"
+    
+    # 认证 (none/basic/digest)
+    auth = "none"
+    username = ""
+    password = ""
+  
+  # ONVIF 设备发现配置
+  [owl.onvif]
+    enabled = true
+    discovery = true
+    discovery_timeout = 5
+    discovery_address = "239.255.255.250:3702"
+    default_username = ""
+    default_password = ""
+
+# =============================================================================
+# LLM 服务 (hub_ai 独立服务)
+#
+# 架构说明:
+#   - rivision-hub-ai.service (systemd) 独立管理 llama-server 生命周期
+#   - rivision-hub-app.service (hub_app) 通过 HTTP 连接 llama-server 进行推理
+#   - hub_app 不再管理 hub_ai 子进程
+#
+# 配置说明:
+#   hub_app.toml 只配置 llama-server 连接端点
+#   模型参数 (模型路径、NPU 核心等) 在 hub_ai.yaml 中配置
+# =============================================================================
+
+[llm]
+  # LLM 服务启用
+  enabled = true
+
+  # llama-server HTTP 端点 (hub_app 直接连接)
+  llm_server_host = "127.0.0.1"
+  llm_server_port = 9090
+
+  # 启动超时 (等待 llama-server 就绪)
+  startup_timeout = "120s"
+  
+  # 健康检查配置
+  health_check_interval = "5s"
+  health_check_timeout = "3s"
+
+# =============================================================================
+# 数据库 (SQLite)
+# =============================================================================
+
+[database]
+  # SQLite 数据库路径
+  dsn = "./data/rivision-hub.db"
+  
+  # 调试模式
+  debug = false
+  
+  # 连接池大小
+  max_open_conns = 25
+  max_idle_conns = 5
+  conn_max_lifetime = "5m"
+
+# =============================================================================
+# 日志
+# =============================================================================
+
+[log]
+  # 日志级别: debug, info, warn, error
+  level = "info"
+  
+  # 日志目录
+  dir = "./logs"
+  
+  # 单文件最大大小 (MB)
+  max_size = 100
+  
+  # 保留文件数
+  max_backups = 7
+  
+  # JSON 格式
+  json = true
+
+# =============================================================================
+# Chat Engine 配置 (Week 8)
+# =============================================================================
+
+[chat]
+  # 最大 LLM 决策轮次 (防止无限循环)
+  max_iter = 5
+  
+  # Session 过期时间
+  session_ttl = "24h"
+  
+  # 默认启用的 Agent 列表 (留空表示全部启用)
+  default_agents = []
+
+# =============================================================================
+# Notification Engine 配置 (Week 8)
+# =============================================================================
+
+# ★ 2026-10-27: 紧急呼叫 (call_emergency) —— 不可逆副作用
+#
+# 安全设计: 未配置 gateway_url 时, call_emergency 会**明确失败**并提示
+# "请手动拨打 120", 不会假装成功. 拨号本身受 Effect Ledger 保护:
+# 同一 (case_id, phone, reason) 无论重复点击/重试多少次, 只拨一次.
+[emergency]
+  # 主叫紧急号码 (留空则 call_emergency 必须显式传 phone)
+  default_phone = "120"
+  # 家属/监护人备用号码
+  contact_phone = ""
+  # 语音/短信网关地址. 留空 = 能力未开通 (call_emergency 报未送达)
+  gateway_url = ""
+  # 网关鉴权 token
+  token = ""
+  # 单次拨号超时
+  timeout = "30s"
+
+[notify]
+  # 全局启用通知
+  enabled = true
+  
+  # 通知过期时间 (秒)
+  expire_seconds = 86400
+  
+  # 告警级别阈值
+  alert_level_threshold = "medium"
+
+[notify.email]
+  # SMTP 服务器
+  host = "smtp.example.com"
+  port = 587
+  username = ""
+  password = ""
+  from = "rivision@example.com"
+  use_tls = true
+
+[notify.webhook]
+  # Webhook 配置
+  enabled = false
+  url = ""
+  secret = ""
+
+[notify.slack]
+  # Slack 配置
+  enabled = false
+  webhook_url = ""
+
+# =============================================================================
+# Agent 配置 (Week 8)
+# =============================================================================
+
+[agent]
+  # 全局启用所有 Agent (设为 false 则全部禁用)
+  enabled = true
+  
+  # 通用 Agent
+  [agent.search_events]
+    enabled = true
+  [agent.summarize_events]
+    enabled = true
+  [agent.analyze_trend]
+    enabled = true
+  [agent.generate_advice]
+    enabled = true
+  [agent.generate_report]
+    enabled = true
+  
+  # ToB 安防 Agent
+  [agent.manage_alert]
+    enabled = true
+  [agent.manage_camera]
+    enabled = true
+  [agent.security_audit]
+    enabled = true
+  
+  # ToB 零售 Agent (Phase 2)
+  #
+  # ★ 2026-11-05: 零售链路未就绪 ⇒ 关闭.
+  #   实测 (Hub 10.5.90.187, POST /agents/customer_insight/invoke):
+  #     输出 "访客 / 新客户 / 累计消费 ¥0.00 / 到店次数 0" —— 零售库无数据,
+  #     Agent 仍凭空生成一份**看似真实但内容为假的**客户画像.
+  #   sales_coach 同理: 输出与客户无关的通用话术模板.
+  #   ⇒ 保留 enabled=true 会让用户拿到误导性结论, 不如明确关闭.
+  #   接入真实零售数据源后改回 true 即可 (Agent 代码已就绪, 无需改动).
+  [agent.customer_insight]
+    enabled = false
+  [agent.sales_coach]
+    enabled = false
+  
+  # ToB 工业 Agent (Phase 2)
+  #
+  # ★ 2026-11-05: 工业知识库已加载 ⇒ 启用.
+  #   实测 analyze_efficiency workstation_stats → 4 个工位真实数据
+  #   (焊接工位W1 92% / 组装工位A1 78.5% / 质检工位Q1 65% / 组装工位A2 维护中),
+  #   bottleneck_analysis → 定位到"组装工位A2 利用率 0%"瓶颈.
+  #   实测 sop_monitor check_compliance + workstation_id=ws-assembly-01
+  #   → "SOP: 产品组装标准流程, 合规率 100%" 正常.
+  #   ⚠️ sop_monitor 必须传 workstation_id (或可解析的 sop_id),
+  #      否则报 "SOP not found: " —— 这是参数要求, 不是能力缺失.
+  [agent.sop_monitor]
+    enabled = true
+  [agent.analyze_efficiency]
+    enabled = true
+  
+  # ToC 家庭 Agent (Phase 3)
+  #
+  # ★ 2026-11-05: 全部关闭 —— 三个都不是"实现程度不够", 而是**语义不成立**:
+  #   fall_detection: 只按文本关键词 ("跌倒"/"fall") 搜检测事件, 摄像头并无跌倒
+  #                  识别类别. 实测输出 "✅ 未检测到跌倒事件, 家庭成员今天状态正常"
+  #                  —— 这是**谎报安全** (没搜到关键词就宣布一切正常), 比报错更危险.
+  #   daily_life:    搜 "活动 移动 站立 person" 后把全部检测事件 (含车辆/通勤)
+  #                  当作"家庭活动"统计, 实测 "总活动事件 500 次 / 活跃 8 小时"——
+  #                  名不副实.
+  #   frigate_bridge: 无 [frigate] 配置 ⇒ 实测 status="unavailable",
+  #                  "未配置 Frigate 服务地址", 且附带 "检索引擎未就绪".
+  #   ⇒ 待各场景真正落地 (跌倒识别模型 / 家庭成员建模 / Frigate NVR) 再开启.
+  [agent.fall_detection]
+    enabled = false
+  [agent.daily_life]
+    enabled = false
+  [agent.frigate_bridge]
+    enabled = false
+  
+  # ToC 媒体 Agent (Phase 3)
+  #
+  # ★ 2026-11-05: 关闭.
+  #   video_edit: 后端 renderer 恒为 nil (无 ffmpeg / 转码服务 / 对象存储),
+  #               实测报 "video edit backend unavailable: no transcoder/render
+  #               service configured". Agent 本身会诚实拒绝 (不伪造成功), 但
+  #               作为用户入口无价值.
+  #   media_search: 它搜的是**检测事件**里的图片/视频标签, 而本部署没有媒体库,
+  #               实测 timeline 输出 "共 0 个媒体文件"、search 输出 "未找到相关媒体".
+  #               与 search_events 实质重复且产出恒空.
+  [agent.media_search]
+    enabled = false
+  [agent.video_edit]
+    enabled = false

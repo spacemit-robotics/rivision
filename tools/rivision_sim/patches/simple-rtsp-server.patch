@@ -1,0 +1,283 @@
+# RiVision Simple-RTSP-Server Patch
+# Target: https://github.com/BreakingY/simple-rtsp-server.git
+# Commit: 978a9d6313ae63c7493d6a57d066f3457919fe22
+# Apply:  cd simple-rtsp-server && git apply ../patches/simple-rtsp-server.patch
+# Generate:
+#   cd simple-rtsp-server
+#   git diff > ../patches/simple-rtsp-server.patch
+#   # 手动追加以下 mp4path 删除段（git diff 不跟踪工作目录外内容）:
+#   cat >> ../patches/simple-rtsp-server.patch <<'EOF'
+#   diff --git a/mp4path/test.aac b/mp4path/test.aac
+#   deleted file mode 100644
+#   index b5ee1a6..0000000
+#   Binary files a/mp4path/test.aac and /dev/null differ
+#   ... (其他 mp4path/* 同上)
+#   EOF
+#
+
+diff --git a/example/rtsp_server_file.c b/example/rtsp_server_file.c
+index 4199670..498fd27 100644
+--- a/example/rtsp_server_file.c
++++ b/example/rtsp_server_file.c
+@@ -3,7 +3,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #define SERVER_IP   "0.0.0.0"
+-#define SERVER_PORT 8554
++#define DEFAULT_PORT 8554
+ #define USER        "admin"
+ #define PASSWORD    "123456"
+ 
+@@ -11,19 +11,27 @@ int main(int argc, char *argv[])
+ {
+ #ifdef RTSP_FILE_SERVER
+     if(argc < 3){
+-        printf("./rtsp_server_file auth(0-not authentication; 1-authentication) loop(0-not loop 1-loop) dir_path(default:../mp4path)\n");
++        printf("./rtsp_server_file auth loop dir_path [port]\n");
++        printf("  auth: 0=no auth, 1=auth (admin:123456)\n");
++        printf("  loop: 0=once, 1=loop\n");
++        printf("  dir_path: video directory (default: ../mp4path)\n");
++        printf("  port: RTSP port (default: 8554)\n");
+         return -1;
+     }
+     int auth = atoi(argv[1]);
+     int file_reloop_flag = atoi(argv[2]);
+     const char *default_path = "../mp4path";
+     char *dir_path = NULL;
++    int server_port = DEFAULT_PORT;
+     if(argc > 3){
+         dir_path = argv[3];
+     }
+     else{
+         dir_path = (char *)default_path;
+     }
++    if(argc > 4){
++        server_port = atoi(argv[4]);
++    }
+     int ret = rtspModuleInit();
+     if(ret < 0){
+         printf("rtspModuleInit error\n");
+@@ -35,8 +43,8 @@ int main(int argc, char *argv[])
+         printf("rtspConfigSession error\n");
+         return -1;
+     }
+-    printf("rtsp://%s:%d/filename\n", SERVER_IP, SERVER_PORT);
+-    ret = rtspStartServer(auth, SERVER_IP, SERVER_PORT, USER, PASSWORD);
++    printf("rtsp://%s:%d/filename\n", SERVER_IP, server_port);
++    ret = rtspStartServer(auth, SERVER_IP, server_port, USER, PASSWORD);
+     if(ret < 0){
+         printf("rtspStartServer error\n");
+         return -1;
+
+
+diff --git a/src/common.c b/src/common.c
+index a042ac9..050838b 100644
+--- a/src/common.c
++++ b/src/common.c
+@@ -33,19 +33,30 @@ void rtpHeaderInit(struct RtpPacket *rtpPacket, uint8_t csrcLen, uint8_t extensi
+ }
+ 
+ char *getLineFromBuf(char *buf, int len, char *line){
++    if (buf == NULL || line == NULL || len <= 0) {
++        if (line) line[0] = '\0';
++        return buf;
++    }
++    int i = 0;
+     while(len > 0){
+-        *line = *buf;
+-        line++;
+-        buf++;
+-        len--;
+-        if(*buf == '\n'){
+-            *line = *buf;
+-            ++line;
+-            *line = '\0';
++        char c = *buf;
++        if (c == '\n') {
++            line[i++] = '\n';
++            line[i] = '\0';
+             buf++;
+-            break;
++            return buf;
+         }
++        if (i >= 1023) {
++            // 防止栈溢出 (line 是 1024 字节)
++            line[i] = '\0';
++            return buf; // 不消费当前字符，等待更多数据
++        }
++        line[i++] = c;
++        buf++;
++        len--;
+     }
++    // 没找到换行符 (buffer 末尾)，写入 null 终止符防止 strlen 越界
++    line[i] = '\0';
+     return buf;
+ }
+ static char *extractValue(const char *source, const char *key){
+diff --git a/src/media.c b/src/media.c
+index 466ad3a..c767848 100644
+--- a/src/media.c
++++ b/src/media.c
+@@ -296,7 +296,7 @@ struct audioinfo_st getAudioInfo(void *context){
+         return info;
+     }
+     info.sample_rate = mp4->context->streams[mp4->audio_stream_index]->codecpar->sample_rate;
+-    info.channels = mp4->context->streams[mp4->audio_stream_index]->codecpar->channels;
++    info.channels = mp4->context->streams[mp4->audio_stream_index]->codecpar->ch_layout.nb_channels;
+     info.profile = mp4->context->streams[mp4->audio_stream_index]->codecpar->profile;
+     return info;
+ }
+diff --git a/src/media.h b/src/media.h
+index e615c9c..3a8debc 100644
+--- a/src/media.h
++++ b/src/media.h
+@@ -9,6 +9,7 @@
+ #endif
+ 
+ #include <libavcodec/avcodec.h>
++#include <libavcodec/bsf.h>
+ #include <libavformat/avformat.h>
+ #include <libavutil/log.h>
+ #include <libavutil/time.h>
+diff --git a/src/rtsp_client_handle.c b/src/rtsp_client_handle.c
+index 2880649..2d6e278 100644
+--- a/src/rtsp_client_handle.c
++++ b/src/rtsp_client_handle.c
+@@ -107,7 +107,20 @@ void *doClientThd(void *arg)
+             memset(track, 0, sizeof(track));
+             strcpy(url_setup, request_message.url);
+             char *p = strrchr(url_setup, ch);
+-            memcpy(track, p + 1, strlen(p)); // video-track0 audio -track1
++            if (p == NULL) {
++                printf("SETUP: invalid url (no '/'): %s\n", url_setup);
++                handleCmd_404(send_buf, cseq);
++                goto out;
++            }
++            // 正确: 拷贝的是 p+1 指向的字符串，长度应取 strlen(p+1)
++            size_t trk_len = strlen(p + 1);
++            if (trk_len >= sizeof(track)) {
++                printf("SETUP: track too long (%zu)\n", trk_len);
++                handleCmd_404(send_buf, cseq);
++                goto out;
++            }
++            memcpy(track, p + 1, trk_len);
++            track[trk_len] = '\0';
+             char *Transport = findValueByKey(&request_message, "Transport");
+             if(Transport == NULL){
+                 used_bytes -= parse_used;
+@@ -144,23 +157,71 @@ void *doClientThd(void *arg)
+         
+         }
+         if(!strcmp(request_message.method, "OPTIONS")){
+-            char *p = strchr(request_message.url + strlen("rtsp://"), ch);
+-            memcpy(suffix, p + 1, strlen(p));
+-            ret = sessionIsExist(suffix);
+-            findflag = 1;
+-            if(ret <= 0){ // The resource does not exist
+-                printf("The resource does not exist\n");
++            // OPTIONS 请求有两种合法形式:
++            //   1) OPTIONS * RTSP/1.0   (标准心跳/能力查询, url = "*")
++            //   2) OPTIONS rtsp://host/path RTSP/1.0  (查询指定资源)
++            // 对形式 1，直接返回能力即可；对形式 2 才解析资源路径。
++            const char *opt_url = request_message.url;
++            if (!opt_url || !strcmp(opt_url, "*")) {
++                // 形式 1: 全局能力查询
++                handleCmd_OPTIONS(send_buf, cseq);
++                findflag = 1;
++            } else if (strncmp(opt_url, "rtsp://", 7) == 0) {
++                // 形式 2: 指定资源
++                char *p = strchr(opt_url + 7, ch);
++                if (p == NULL) {
++                    printf("OPTIONS: invalid url format: %s\n", opt_url);
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                // 拷贝 p+1 到 suffix，长度 = strlen(p+1) + 1（含 \0）
++                size_t sfx_len = strlen(p + 1);
++                if (sfx_len >= sizeof(suffix)) {
++                    printf("OPTIONS: suffix too long (%zu)\n", sfx_len);
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                memcpy(suffix, p + 1, sfx_len);
++                suffix[sfx_len] = '\0';
++                ret = sessionIsExist(suffix);
++                findflag = 1;
++                if(ret <= 0){ // The resource does not exist
++                    printf("The resource does not exist\n");
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                else{
++                    handleCmd_OPTIONS(send_buf, cseq);
++                }
++            } else {
++                // 非法 url 格式
++                printf("OPTIONS: malformed url: %s\n", opt_url);
+                 handleCmd_404(send_buf, cseq);
+                 goto out;
+             }
+-            else{
+-                handleCmd_OPTIONS(send_buf, cseq);
+-            }
+         }
+         else if(!strcmp(request_message.method, "DESCRIBE")){
+             if(findflag == 0){
+-                char *p = strchr(request_message.url + strlen("rtsp://"), ch);
+-                memcpy(suffix, p + 1, strlen(p));
++                const char *dsc_url = request_message.url;
++                if (dsc_url == NULL || strncmp(dsc_url, "rtsp://", 7) != 0) {
++                    printf("DESCRIBE: invalid url: %s\n", dsc_url ? dsc_url : "(null)");
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                char *p = strchr(dsc_url + 7, ch);
++                if (p == NULL) {
++                    printf("DESCRIBE: invalid url format: %s\n", dsc_url);
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                size_t sfx_len = strlen(p + 1);
++                if (sfx_len >= sizeof(suffix)) {
++                    printf("DESCRIBE: suffix too long (%zu)\n", sfx_len);
++                    handleCmd_404(send_buf, cseq);
++                    goto out;
++                }
++                memcpy(suffix, p + 1, sfx_len);
++                suffix[sfx_len] = '\0';
+                 ret = sessionIsExist(suffix);
+                 if (ret <= 0){ // The resource does not exist
+                     printf("The resource does not exist\n");
+diff --git a/src/rtsp_server_handle.c b/src/rtsp_server_handle.c
+index 13db8bf..f12ca9e 100644
+--- a/src/rtsp_server_handle.c
++++ b/src/rtsp_server_handle.c
+@@ -62,10 +62,25 @@ int rtspStartServer(int auth, const char *server_ip, int server_port, const char
+         printf("###########accept client --> client_sock_fd:%d client ip:%s,client port:%d###########\n", client_sock_fd, client_ip, client_port);
+         struct thd_arg_st *arg;
+         arg = malloc(sizeof(struct thd_arg_st));
++        if (arg == NULL) {
++            printf("malloc thd_arg_st failed\n");
++            closeSocket(client_sock_fd);
++            continue;
++        }
+         memset(arg, 0 , sizeof(struct thd_arg_st));
+-        memcpy(arg->client_ip, client_ip, strlen(client_ip));
+-        memcpy(arg->user_name, user, strlen(user));
+-        memcpy(arg->password, password, strlen(password));
++        // 用 strncpy 防止溢出，并保证 null 终止符
++        size_t cip_len = strlen(client_ip);
++        if (cip_len >= sizeof(arg->client_ip)) cip_len = sizeof(arg->client_ip) - 1;
++        memcpy(arg->client_ip, client_ip, cip_len);
++        arg->client_ip[cip_len] = '\0';
++        size_t usr_len = strlen(user);
++        if (usr_len >= sizeof(arg->user_name)) usr_len = sizeof(arg->user_name) - 1;
++        memcpy(arg->user_name, user, usr_len);
++        arg->user_name[usr_len] = '\0';
++        size_t pwd_len = strlen(password);
++        if (pwd_len >= sizeof(arg->password)) pwd_len = sizeof(arg->password) - 1;
++        memcpy(arg->password, password, pwd_len);
++        arg->password[pwd_len] = '\0';
+         arg->client_port = client_port;
+         arg->client_sock_fd = client_sock_fd;
+         arg->auth = auth;

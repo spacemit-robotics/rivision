@@ -4,51 +4,66 @@ dist/
 src/**/build/
 **/build-*/
 **/cmake-build-*/
+# 构建 stamp 文件（Makefile 增量编译标记）
+**/*.stamp
+!src/**/.stamp
 
 # === 编译二进制（go build / cmake 生成）===
-src/rivision_node/node-agent/node-agent-go
-src/rivision_node/node-agent/dist/
-src/rivision_node/yolo-server/bin/
+# hub_app 构建产物 (Go 二进制, 走 `make hub_app` 重新生成)
+src/rivision_hub/hub_app/bin/
+src/rivision_hub/hub_app/hub
+# hub_proxy 构建产物 (Go 反向代理, 走 `go build -o bin/hub_proxy` 重新生成)
+src/rivision_hub_x86/hub_proxy/hub_proxy
+src/rivision_hub_x86/hub_proxy/bin/
+# worker migrate-tool 构建产物 (Go 迁移工具, 走 `go build -o migrate-tool ./cmd/migrate-tool/` 重新生成)
+src/rivision_worker/worker_app/migrate-tool
 
 # === 模型文件（setup-deps.sh 下载）===
 *.onnx
 *.gguf
-src/rivision_node/models/
-src/rivision_cli/models/
-src/rivision_embed/models/
+src/rivision_hub/models/
+src/rivision_hub_x86/models/
 
 # === 视频文件（rsync 管理）===
 *.mp4
 *.avi
 src/*/mp4path/
 
-# === 第三方预编译库（K3 系统自带，不入 git，不需要 rsync）===
+# === 第三方预编译库（K3 系统自带 / apt 安装，不入 git）===
 src/*/third_party/
 src/**/third_party/
-src/rivision_node/yolo-server/third_party/
-src/rivision_node/third_party/
 
-# === ZLMediaKit（K3 上从源码编译，submodule 管理）===
-# 注：以下 4 个子项目通过 git submodule 管理，不在 .gitignore 中排除
-# src/rivision_owl/gb28181-web/  → submodule: github.com/gowvp/gb28181_web
-# src/rivision_owl/onvif-go/     → submodule: github.com/0x524a/onvif-go
-# src/rivision_owl/owl/          → submodule: github.com/gowvp/owl
-# src/rivision_owl/ZLMediaKit/   → submodule: github.com/ZLMediaKit/ZLMediaKit
+# 例外：rivision_worker bundle 以下 SDK（K3 专有，无 apt 包或需精确版本）
+# - mpp:                 SpacemiT MPP SDK (~2 MB，专有)
+# - spacemit-ort:        SpacemiT ONNX Runtime + EP (~57 MB)
+# - spacemit-llama.cpp:  SpacemiT llama.cpp (~31 MB)
+# - oatpp / oatpp-websocket: HTTP server (~5 MB)
+# 其他大型 SDK（ffmpeg / opencv / curl / sqlite3 / yaml-cpp / nlohmann_json /
+# go2rtc）走系统 /usr/lib 或 /opt/opencv-spacemit
+!src/rivision_worker/third_party/
+src/rivision_worker/third_party/*
+!src/rivision_worker/third_party/mpp/
+!src/rivision_worker/third_party/oatpp/
+!src/rivision_worker/third_party/oatpp-websocket/
+# spacemit-ort, spacemit-llama.cpp 不上传 (内部测试用，部署使用系统版本)
+#
+# qdrant / go2rtc 二进制由 scripts/setup-deps.sh 从 archive.spacemit.com
+# 下载（qdrant 约 121 MB，超过 GitHub 单文件 100 MB 限制，不入 git）
 
-# === go2rtc / rtsp_server 预编译二进制（K3 上从源码编译生成）===
-src/rivision_cli/internal/embed/binaries/go2rtc-*
-src/rivision_cli/internal/embed/binaries/rtsp_server-*
-src/rivision_cli/internal/embed/binaries/platform/
-!src/rivision_cli/internal/embed/binaries/.gitkeep
+# === 模拟器 / 预编译二进制（K3 上从源码编译生成）===
+tools/rivision_sim/bin/
 
 # === 交叉工具链（不需要，K3 本地编译）===
-tools/
+tools/*
+!tools/rivision_sim/
+tools/rivision_sim/*/build/
+tools/rivision_sim/simple-rtsp-server/build/
 
 # === 前端（npm install + npm run build 自动生成）===
 **/node_modules/
 # Vite 直接输出到 internal/webserver/frontend/dist/，不再有 go2rtc-vue/dist/
-src/rivision_cli/internal/webserver/frontend/dist/
-src/rivision_owl/gb28181-web/dist/
+# rivision_hub/web 来自 rivision_app_web 构建，不单独上传
+src/rivision_hub/web/
 
 # === 运行时数据 ===
 *.db
@@ -67,9 +82,20 @@ src/rivision_owl/gb28181-web/dist/
 .DS_Store
 Thumbs.db
 
-# === docs 独立仓库（gitlab 单独管理）===
-docs/
+# === docs ===
+# docs/ 目录用于存放应用文档
+# 注: 原 docs/ 独立仓库已合并到本仓库
 
 # === 临时 ===
 tmp/
 .cache/
+
+# 例外: 前端源码目录 (如 src/rivision_app_videochat/src/data/agents.ts) 是源码, 不是运行时数据
+!src/rivision_app_videochat/src/data/
+
+# Go 构建元信息 stamp (Makefile 生成)
+build/.go-build-meta
+build/.fix-mtime.stamp
+
+# onvif-sim 构建产物
+tools/rivision_sim/onvif-sim/onvif-sim

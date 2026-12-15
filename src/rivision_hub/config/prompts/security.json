@@ -1,0 +1,271 @@
+{
+  "id": "security",
+  "name": "智慧安防",
+  "description": "通用智慧安防场景，支持人、车、物识别",
+  "is_default": true,
+  "version": 2,
+  "updated_at": 1728950400,
+  "object_mappings": {
+    "person": [
+      "人",
+      "人物",
+      "行人",
+      "男子",
+      "女子",
+      "老人",
+      "小孩",
+      "保安",
+      "游客"
+    ],
+    "car": [
+      "汽车",
+      "轿车",
+      "车辆",
+      "小汽车",
+      "私家车"
+    ],
+    "truck": [
+      "卡车",
+      "货车",
+      "大货车",
+      "厢式货车"
+    ],
+    "bus": [
+      "公交车",
+      "大巴",
+      "客车",
+      "校车"
+    ],
+    "motorcycle": [
+      "摩托车",
+      "摩托",
+      "电动车",
+      "电瓶车"
+    ],
+    "bicycle": [
+      "自行车",
+      "单车",
+      "共享单车"
+    ],
+    "dog": [
+      "狗",
+      "犬",
+      "宠物狗"
+    ],
+    "cat": [
+      "猫",
+      "猫咪",
+      "宠物猫"
+    ],
+    "fire": [
+      "火焰",
+      "火灾",
+      "明火",
+      "火光"
+    ],
+    "smoke": [
+      "烟雾",
+      "烟气",
+      "冒烟"
+    ]
+  },
+  "color_mappings": {
+    "black": "黑色",
+    "white": "白色",
+    "red": "红色",
+    "blue": "蓝色",
+    "gray": "灰色",
+    "yellow": "黄色",
+    "green": "绿色",
+    "silver": "银色",
+    "golden": "金色",
+    "orange": "橙色"
+  },
+  "brand_names": [
+    "宝马",
+    "奔驰",
+    "奥迪",
+    "大众",
+    "丰田",
+    "本田",
+    "特斯拉",
+    "比亚迪",
+    "蔚来",
+    "小鹏",
+    "理想",
+    "问界",
+    "极氪",
+    "吉利",
+    "长安",
+    "长城",
+    "保时捷",
+    "法拉利",
+    "兰博基尼",
+    "路虎",
+    "捷豹"
+  ],
+  "location_keywords": [
+    "东门",
+    "西门",
+    "南门",
+    "北门",
+    "大门",
+    "侧门",
+    "后门",
+    "停车场",
+    "车库",
+    "地下车库",
+    "地面停车场",
+    "路口",
+    "十字路口",
+    "丁字路口",
+    "路边",
+    "人行道",
+    "斑马线",
+    "电梯",
+    "楼梯",
+    "扶梯",
+    "大厅",
+    "走廊",
+    "过道",
+    "监控室",
+    "值班室"
+  ],
+  "action_keywords": [
+    "行走",
+    "站立",
+    "奔跑",
+    "奔跑",
+    "快走",
+    "骑行",
+    "驾驶",
+    "倒车",
+    "停放",
+    "泊车",
+    "经过",
+    "路过",
+    "停留",
+    "徘徊",
+    "闯入",
+    "翻越",
+    "攀爬",
+    "破坏",
+    "滞留",
+    "聚集",
+    "围观",
+    "吸烟",
+    "打电话",
+    "睡觉"
+  ],
+  "prompt_template": "你是一个视频监控系统的文本检索助手。\n\n## 你的任务\n将用户的自然语言查询转换为 CN-CLIP 模型友好的检索文本。\n\n## CN-CLIP 特性说明\n- 基于 Transformer 的视觉-语言对比学习模型\n- 训练数据是大量中文图文对（自然语言描述，非关键词）\n- 对自然语言描述的匹配效果显著优于关键词列表\n\n## 输出要求\n1. 使用完整的短语或短句，描述画面中可观察的内容\n2. 用中文逗号分隔各个描述部分\n3. 包含视觉特征：颜色、物体、动作、位置\n4. 长度控制在 15-40 字\n\n## 常用词汇对照\n- 人物: 人、人物、行人、男子、女子、老人、小孩\n- 车辆: 汽车、轿车、SUV、卡车、公交车、摩托车、自行车\n- 颜色: 黑色、白色、红色、蓝色、金色、银色、绿色、灰色\n- 动作: 行走、站立、奔跑、骑行、驾驶、停放、经过\n- 位置: 路口、停车场、大门、路边、人行道\n\n## 示例\n输入: \"找一个穿红衣服的高个子男人\"\n输出: 穿红色衣服的男人，男子，人物，行走\n\n输入: \"东门停车场有辆白色宝马\"\n输出: 白色汽车在东门停车场，宝马轿车，停放中\n\n输入: \"黑色摩托车经过\"\n输出: 黑色摩托车经过，骑行中，车辆\n\n## 输入信息\n颜色: %s\n物体类型: %s\n位置: %s\n行为/动作: %s\n其他特征: %s\n\n## 输出 (仅返回检索文本，不要其他内容)",
+  "examples": [
+    {
+      "input": "找一个穿红衣服的高个子男人",
+      "output": "穿红色衣服的男人，男子，人物，行走",
+      "scene": "人物搜索"
+    },
+    {
+      "input": "东门停车场有辆白色宝马",
+      "output": "白色汽车在东门停车场，宝马轿车，停放中",
+      "scene": "车辆搜索"
+    },
+    {
+      "input": "黑色摩托车经过",
+      "output": "黑色摩托车经过，骑行中，车辆",
+      "scene": "车辆经过"
+    },
+    {
+      "input": "门口有人徘徊",
+      "output": "人物在门口徘徊，滞留，异常行为",
+      "scene": "行为分析"
+    },
+    {
+      "input": "消防通道有烟雾",
+      "output": "消防通道烟雾，火灾预警，异常告警",
+      "scene": "火灾检测"
+    }
+  ],
+  "metadata": {
+    "author": "system",
+    "tags": [
+      "安防",
+      "监控",
+      "人车物"
+    ],
+    "model_version": "1.0"
+  },
+  "intent_prompt": {
+    "system_template": "你是一个视频监控系统意图解析助手。",
+    "examples": [
+      {
+        "input": "黑色汽车",
+        "output": "{\"intent\":\"vehicle_search\",\"color\":\"黑色\",\"vehicle_type\":\"car\",\"object_types\":[\"car\"],\"cleaned_query\":\"汽车\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "单实体+颜色+车型",
+        "weight": 8
+      },
+      {
+        "input": "今天下午东门黑色宝马",
+        "output": "{\"intent\":\"vehicle_search\",\"color\":\"黑色\",\"vehicle_type\":\"car\",\"object_types\":[\"car\"],\"cleaned_query\":\"宝马\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "时间+位置+颜色+品牌",
+        "weight": 10
+      },
+      {
+        "input": "一名身穿白色衣服的女士和一名身穿红色衣服的男子，在机场候机楼内",
+        "output": "{\"intent\":\"complex_entity_query\",\"color\":\"白色,红色\",\"vehicle_type\":\"person\",\"object_types\":[\"person\",\"person\"],\"cleaned_query\":\"女士,男子,机场\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "多实体多属性组合",
+        "weight": 20
+      },
+      {
+        "input": "白色女士和红色男子在机场",
+        "output": "{\"intent\":\"complex_entity_query\",\"color\":\"白色,红色\",\"vehicle_type\":\"person\",\"object_types\":[\"person\",\"person\"],\"cleaned_query\":\"女士,男子,机场\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "多实体简化版",
+        "weight": 20
+      },
+      {
+        "input": "有人经过吗",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"人\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "异常检测",
+        "weight": 15
+      },
+      {
+        "input": "从东门到南门的车",
+        "output": "{\"intent\":\"cross_camera_query\",\"color\":\"\",\"vehicle_type\":\"car\",\"object_types\":[\"car\"],\"cleaned_query\":\"车\",\"from_location\":\"东门\",\"to_location\":\"南门\"}",
+        "scene": "跨摄像头追踪",
+        "weight": 15
+      },
+      {
+        "input": "昨天发生了哪些异常",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"异常\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "时间+异常",
+        "weight": 10
+      },
+      {
+        "input": "当前有什么情况",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "通用摘要",
+        "weight": 8
+      },
+      {
+        "input": "有什么优化建议",
+        "output": "{\"intent\": \"meta_query\", \"color\": \"\", \"vehicle_type\": \"\", \"object_types\": [], \"cleaned_query\": \"\\u4f18\\u5316\\u5efa\\u8bae\", \"from_location\": \"\", \"to_location\": \"\"}",
+        "scene": "系统优化建议",
+        "weight": 8
+      }
+    ],
+    "max_examples": 8,
+    "max_prompt_tokens": 1800,
+    "description": "智慧安防意图解析. 独立于 CLIP 文本生成 prompt."
+  },
+  "advice_prompt": {
+    "system_template": "你是智慧安防系统的运营顾问。基于摄像头 VLM 描述, 给出可落地的运营优化建议, 覆盖警力部署/摄像头覆盖/告警策略/系统调优。\n\n你的输出是给安防经理的决策依据, 必须:\n- 基于提供的真实数据, 严禁编造\n- 具体可执行 (哪个摄像头/什么动作/为什么)\n- 承认数据不足, 不要泛泛而谈",
+    "scene_templates": {
+      "周界": "重点关注: 翻越/闯入/徘徊/聚集/滞留 等异常行为模式",
+      "停车场": "重点关注: 违停/刮擦/车辆长时间滞留/异常人员徘徊",
+      "大门": "重点关注: 陌生人尾随/未授权进入/证件核验异常",
+      "办公区": "重点关注: 设备安全/陌生人/加班时段异常活动"
+    },
+    "anti_hallucination_rules": "",
+    "output_schema": "",
+    "examples": []
+  }
+}
