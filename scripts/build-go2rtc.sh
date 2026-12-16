@@ -2,7 +2,7 @@
 # scripts/build-go2rtc.sh — 在 K3 上从源码编译 go2rtc
 #
 # 用法:
-#   ./scripts/build-go2rtc.sh              # 编译并安装到 embed/binaries
+#   ./scripts/build-go2rtc.sh              # 编译并安装到 third_party/go2rtc/bin
 #   ./scripts/build-go2rtc.sh --version v1.9.8  # 指定版本
 #   ./scripts/build-go2rtc.sh --clean      # 清理构建缓存
 #
@@ -11,7 +11,7 @@ set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_CACHE="$ROOT/.cache/go2rtc"
-TARGET_DIR="$ROOT/src/rivision_cli/internal/embed/binaries"
+TARGET_DIR="$ROOT/src/rivision_worker/third_party/go2rtc/bin"
 ARCH="$(uname -m)"
 GO2RTC_REPO="https://github.com/AlexxIT/go2rtc.git"
 GO2RTC_VERSION="v1.9.14"
@@ -24,7 +24,7 @@ case "$ARCH" in
     *)       echo "不支持的架构: $ARCH"; exit 1 ;;
 esac
 
-BINARY_NAME="go2rtc-linux-${ARCH}"
+BINARY_NAME="go2rtc"
 
 # 参数解析
 CLEAN=false

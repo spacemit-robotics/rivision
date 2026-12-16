@@ -1,0 +1,237 @@
+# rivision-worker configuration
+# 字段名严格对齐 pkg/config/config.go 的 yaml tag
+#
+# 唯一标识在 install-worker.sh 阶段按"双维度"自动注入:
+#
+#   node_id = 系统级唯一 ID (物理稳定, 不随网络变化)
+#     默认: worker-mac-FED46A1F  (MAC 末 8 位十六进制, 大写)
+#     覆盖: export WORKER_NODE_ID=xxx   (CI/CD / 强制指定)
+#     退化: hostname 合理化 → worker_app 自己生成 UUID
+#
+#   2) worker_app.yaml 直接配置 (适合固定场景, 需手动保证唯一性)
+#      node_id: edge-cam-01
+#      name: edge-cam-01
+#
+#   3) 留空 = 自动生成 (推荐! 适合 rsync/scp 部署后直接运行)
+#      node_id: ""  → 从 /etc/machine-id / MAC / UUID 自动生成
+#                     并持久化到 /var/lib/rivision/worker.node_id
+#                     重启后保持稳定, 不随 IP 变化
+#
+#   name 留空时自动使用 IP 末段 (如 worker-ip-118)
+#   ⚠️ 如果想用 rsync/scp 复制 /opt/rivision/rivision-worker 后
+#      不再运行 install.sh, 必须保持 node_id/name 留空!
+#
+#   ⚠️ Bianbu 同型号板子的 hostname 可能完全相同
+#      (node3 / node6 都是 bianbu-spacemitk3com260)
+#   ⚠️ IP 可能因 DHCP 而漂移 (这就是 name 用 IP 而 node_id 用 MAC 的原因)
+
+server:
+  port: 9181
+  mode: release
+  timeout: 30
+  cors_origins:
+    - "*"
+
+worker:
+  node_id: ""                                     # 留空 = 自动从机器指纹生成 (推荐)
+  name: ""                                        # 留空 = 自动使用 IP 末段
+  hub_address: "http://10.5.90.118:9280"          # hub 在 node3 (10.5.90.118:9280), 部署到其他节点时必须修改
+  hub_base_path: "/api/v1"
+  heartbeat_interval: 30
+  heartbeat_timeout: 90
+
+  # 管理 API 共享密钥 (Hub 调用 Worker 时携带).
+  #   - 与 Hub 的 [worker] auth_token (或 RIVISION_WORKER_SERVICE_TOKEN) 保持一致
+  #   - 留空 = 仅允许私有网段**直连**, 不校验密钥 (不安全, 仅限开发);
+  #     带反向代理头 (X-Forwarded-For / X-Real-IP 等) 的请求一律被拒绝
+  #   - 环境变量覆盖: WORKER_SERVICE_TOKEN
+  service_token: ""
+
+log:
+  level: info
+  format: json
+  dir: ./logs
+
+metrics:
+  enabled: true
+  port: 9091
+  path: /metrics
+
+database:
+  path: ./data/worker.db
+
+# Qdrant 向量数据库
+# node6 本地已有 qdrant 进程占用 6333, 由 worker_app 管理
+# worker_app 启动时若检测到 6333 已有 qdrant 则复用
+vector:
+  addr: "http://127.0.0.1:6333"
+  collection: "rivision"
+
+# vision-taskd 连接配置
+# controller_id 应与 worker.node_id 一致 (vision-taskd 用它做租约/路由)
+# 推荐由 install-worker.sh 注入, 与 WORKER_NODE_ID 同步
+visiontask:
+  enabled: true
+  url: "ws://127.0.0.1:9088"
+  controller_id: ""                                # 留空: 由 install-worker.sh 注入 (与 node_id 同步)
+  lease_ttl_ms: 30000
+  compute_pool_size: 4
+  connect_timeout_ms: 10000
+  request_timeout_ms: 30000
+  max_tasks: 12
+
+# go2rtc 媒体代理
+# 注意: go2rtc 由 systemd 独立管理 (rivision-worker-go2rtc.service)
+# 此处 relay.rtsp_port 必须与 go2rtc.yaml rtsp.listen 完全一致, 否则推拉端口错配!
+#
+# ⚠️ 端口分配:
+#   - go2rtc RTSP: 8554 (监听, 等待 vision-taskd 推流) [旧架构]
+#   - 输出端口池: 18600-18700 (每路流独立, vision-taskd 在此端口启动 RTSP 服务器)
+#   - 避免与 vision-taskd 内部的 RTSP 服务器端口冲突 (8556)
+relay:
+  enabled: true
+  binary_path: ./bin/go2rtc
+  config_path: ""
+  url: "http://127.0.0.1:1984"
+  api_port: 1984
+  rtsp_port: 8554  # go2rtc RTSP 监听端口 (兼容旧架构)
+  output_port_start: 18600  # vision-taskd RTSP 输出端口起始 (每路流独立端口)
+  output_port_end: 18700    # vision-taskd RTSP 输出端口结束
+
+# ════════════════════════════════════════════════════════════════
+# Episode 合并 (跨类共现) 与叙事化参数
+# ════════════════════════════════════════════════════════════════
+#
+# ★ 交互性策略与空间门控曾因硬编码导致"换场景必须改代码 + 重编译 + 重部署".
+#   现已外置为运行时配置 —— 改完本文件重启 worker_app 即可生效.
+#
+# ── max_interact_dist: 空间门控阈值 ──
+#
+#   判定"人与物在交互"的**空间距离**上限 (同帧配对, 取最近距离).
+#   - 省略 / 留空 ⇒ 使用默认 0.25 (画面高度的 1/4)
+#   - 显式 0      ⇒ **关闭空间门控**, 退化为纯时间判定 (仅供对照/调试)
+#   - 其它正值    ⇒ 自定义阈值
+#
+#   ★ 单位 (2026-11-02 修正): 阈值以**画面高度**为基准, 不是画面宽度.
+#     ⇒ 0.25 恒等于 0.25 * H 像素 (1280x720 ⇒ 180 px), 与画面方位角无关.
+#     这是通过 aspect_ratio 做各向异性修正后的语义 (见下).
+#
+#   标定依据 (线上实测, 2026-11-02, cam-0341060fe6ad7b8f):
+#     ★ 口径说明 (重要): 下面是 **person × (motorcycle|bicycle) 轨迹对**、
+#       900s 滑动窗口、**未做 Episode 切分** 的统计.
+#       生产口径 (Episode 切分后, 含全部可交互类) 的分布不同:
+#         p25=0.046  p50=0.104  p75=0.204  p90=0.402  p95=0.497
+#       ⇒ 阈值 0.25 在生产口径下放行 **79.8%** 的合并候选对.
+#
+#       另一个口径 (同帧 person/vehicle 检测对, 含 car/truck/bus):
+#         median=0.203  p90=0.368  frac<=0.25 = 63.4%
+#
+#   ★ 不同场景最优值不同: 近景闸机 / 远景路口应分别标定后调整此项.
+#   ★ 标定方法: 用 work/cand_dist.py 类脚本, 按**生产候选对口径**重算分位数,
+#     再取"你希望保留的交互比例"对应的分位数.
+#
+# ── aspect_ratio: 画面宽高比 (W/H) ──
+#
+#   - 省略 ⇒ 16/9 (绝大多数监控)
+#   - 竖屏机位必须显式设置 (如 9/16), 否则水平/垂直门控强度失衡.
+#
+#   ★ 为什么需要 (2026-11-02 实测发现的真实缺陷):
+#     归一化坐标是**各向异性**的 —— 1.0_x = W 像素, 1.0_y = H 像素.
+#     对 1280x720: 同一个"归一化距离 0.25" ⇒ 水平 320 px, 垂直 180 px.
+#     ⇒ 不做修正等于**假定画面正方形** ⇒ 水平方向的门控宽松 78%.
+#     ⇒ 真实物理距离相同的一对, 仅因方位角不同就被判出不同结果.
+#
+#   ★ 修正方式: 距离算作 hypot(dx * aspect_ratio, dy) ⇒ 统一到"以高度为单位".
+#     实测影响: 同一阈值 0.25, 修正后放行 64.9% (原 79.8%),
+#     即修正后**拒绝更多**"画面两端"的对 —— 正是该阈值的设计意图.
+# ── interactive: 可交互物类别策略 ──
+#
+#   判定优先级 (排除类目优先级最高, 永远排除):
+#     1) 排除类目 (fixed: true): traffic light / stop sign / fire hydrant /
+#        parking meter / alarm / door / window / sign / pole / tree ...
+#        (人只是**经过**, 不构成交互)
+#     2) classes:  显式列出的可交互类 (精确匹配, 大小写不敏感)
+#     3) prefixes: 显式列出的可交互类前缀 (覆盖品类变体)
+#     4) 语义类目表: 载具 / 容器 / 家具 / 设备 / 动物 (零值默认走这一层)
+#     5) allow_extra_classes=true ⇒ 非固定设施的类都算可交互 (宽松模式)
+#
+#   ★ classes / prefixes 是"**额外**放行", 不是"限定只放行".
+#     想要"只有显式列出的才算", 必须同时设 disable_semantic: true.
+#
+# ── interactive.categories: 可扩展语义类目 (2026-11-02 新增) ──
+#
+#   ★ 为什么需要:
+#     "人可操作物"这一属性原先由**代码**定义 (五张硬编码表),
+#     运维只能整体放宽 (allow_extra_classes) 或整体关闭 (disable_semantic),
+#     **没有**"扩展语义类别"的手段 ⇒ 新增品类必须改码 + 重编译 + 重部署.
+#
+#   ★ 现在可以 (无需改码):
+#     - 新增类目:  name + classes/prefixes
+#     - 关闭内置类目: 同名类目 + enabled: false  (灰度)
+#     - 扩展排除项: fixed: true
+#
+#   ★ 合并规则:
+#     与内置类目**同名** ⇒ 合并 (追加类名 + 覆盖启用状态)
+#     **不同名**   ⇒ 作为新类目追加
+#     内置类目不可删除 (删除会导致语义漂移, 破坏可复算性), 只能 enabled: false
+#
+#   示例:
+#     categories:
+#       - name: 包装物              # 新增类目
+#         classes: [pallet, carton_large]
+#       - name: 动物                # 关闭内置类目 (灰度)
+#         enabled: false
+#       - name: 厂区固定设施         # 新增排除项
+#         fixed: true
+#         classes: [switch_cabinet]
+episode:
+  max_interact_dist: 0.25
+  aspect_ratio: 1.7778
+  interactive:
+    classes: []
+    prefixes: []
+    allow_extra_classes: false
+    disable_semantic: false
+    categories: []
+
+# ---------------------------------------------------------------------------
+# 全场景周期 VLM (SceneVLM)
+#
+# 作用: 每路流每 interval_seconds 秒抽帧 → VLM 描述 → 写入 scene_descriptions
+#       → FTS5 索引 + CLIP 向量入 Qdrant.
+#
+# 为什么需要它:
+#   告警驱动的 VLM 只覆盖"触发了告警"的画面 (实测近 24h 仅 3802/3173753 =
+#   0.12% 覆盖率). SceneVLM 让**无人告警时**的画面也能被语义检索,
+#   这是"视频→知识"这一环真正的覆盖来源.
+#
+# 为什么不依赖默认值:
+#   pkg/config.Load 现在会先用 DefaultConfig() 预填再让 yaml 覆盖,
+#   所以缺段也能拿到默认值 (enabled=true, interval=30).
+#   但这里**显式写出**, 目的是让运维一眼看到"这个能力开了没有、参数是什么",
+#   避免"以为开着其实没开"或反之.
+#
+# 性能取舍 (RISC-V 边缘设备):
+#   interval_seconds=60 而非默认 30 —— VLM 推理与 YOLO 主检测链路抢同一颗 NPU,
+#   30s × 多路流会让推理排队, 可能反而拖累主链路.
+#   60s 是"补充通道"的合理节奏: 主链路 (YOLO) 不受影响, 语义覆盖仍有.
+#
+# 启用前提:
+#   1) vision-taskd 的 compute 端点可用 (以文搜图/VLM 都依赖它)
+#      —— 已修复该连接的自动重连, 健康度可从 GET /health 的
+#      compute_healthy / compute_size 字段观测.
+#   2) ffmpeg 可用 (抽帧用 ffmpeg -i <rtsp> -frames:v 1).
+#   3) RTSP 源可达.
+scene_vlm:
+  enabled: true
+  interval_seconds: 60
+  # 空 = 与告警路径共用 vision-taskd 的默认 VLM 模型.
+  model_id: ""
+  prompt: "请用50-100字客观描述画面内容,包括人物、动作、物品、场景,不要推测。"
+  max_tokens: 256
+  frame_quality: 75
+  # 同时做 VLM 推理的流数上限 (NPU 资源约束).
+  concurrency: 2
+  # 运行时段 [time_start, time_end), 0-24 表示全天.
+  time_start: 0
+  time_end: 24

@@ -1,0 +1,44 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  rivision-worker 日志轮转 (bug #disk-full-crash-loop, 2026-11-04)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+#  事故背景:
+#    2026-11-03 22:14 ~ 11-04 09:58, 70 节点 / 分区写满 (100%),
+#    Worker 进入崩溃循环 (连续 11 小时无进程监听 9181).
+#
+#    磁盘构成 (实测):
+#      /var/log/syslog.1   19G
+#      /var/log/kern.log.1 19G
+#      /var/log/syslog     7.3G
+#      /var/log/kern.log   7.1G
+#      worker.db + WAL     44G
+#
+#  本文件解决 worker_app 自己的日志 (./logs/worker_app_YYYYMMDD.log):
+#    - 单文件超过 50M 即轮转 (不再等"第二天")
+#    - 保留 7 天
+#    - 压缩 (gzip), 显著降低占用
+#
+#  ★ 为什么需要 size 而不只是 daily:
+#    worker_app 的日志量随推理负载剧烈波动 (实测单日 170M).
+#    纯 daily 轮转在"一天写 170M"时仍会占满磁盘;
+#    size + daily 双保险, 保证**任何**单文件都不会无限涨.
+#
+#  ★ 为什么 rotate 7 而不是 4:
+#    保留 7 天便于排查"问题发生在一周前"类故障;
+#    压缩后占用约为原体积的 1/10, 7 份压缩件的总占用仍远小于未压缩的单份.
+# ─────────────────────────────────────────────────────────────────────────────
+
+/opt/rivision/rivision-worker/logs/*.log {
+    daily
+    size 50M
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su bianbu bianbu
+    dateext
+    dateformat -%Y%m%d
+    create 0644 bianbu bianbu
+}
