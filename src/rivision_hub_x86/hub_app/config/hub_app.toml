@@ -1,0 +1,161 @@
+# =============================================================================
+# rivision_hub Configuration
+# =============================================================================
+
+[server]
+  # HTTP API 端口
+  http_port = 9280
+  
+  # gRPC 端口 (可选)
+  grpc_port = 9281
+  
+  # CORS 允许的源
+  cors_allowed_origins = ["*"]
+  
+  # 请求超时 (秒)
+  request_timeout = 30
+
+[worker]
+  # 最大支持的 Worker 数量
+  max_workers = 128
+  
+  # Worker API 端口 (Hub 监听 Worker 连接)
+  api_port = 18081
+  
+  # 心跳间隔 (秒)
+  heartbeat_interval = "30s"
+  
+  # 心跳超时 (秒) - 超过此时间无心跳则标记为离线
+  heartbeat_timeout = "90s"
+  
+  # Worker 认证
+  # auth_token 是 Hub 与 Worker 之间的共享密钥. 留空时: 只接受"直连"的私有
+  # 网段请求; 任何经过反向代理 (带 X-Forwarded-For / X-Real-IP 等头) 的请求
+  # 都会被拒绝, 防止公网用户借 nginx 的 loopback 对端冒充 Worker 上报告警.
+  # 生产部署请设置为随机长字符串.
+  auth_enabled = false
+  auth_token = ""
+
+# =============================================================================
+# OWL 媒体服务 (GB28181/ONVIF/RTSP) - 嵌入到 hub 进程
+# =============================================================================
+
+[owl]
+  # OWL 协议栈启用 (GB28181 SIP + RTSP + ONVIF)
+  enabled = true
+  
+  # GB28181 SIP 配置 (国标设备接入)
+  [owl.gb28181]
+    # SIP 服务器 ID (20位国标ID)
+    id = "34020000002000000001"
+    password = "12345678"
+    
+    # SIP 监听端口 (UDP)
+    port = 15060
+    
+    # 公网 IP (NAT 场景下填写)
+    public_ip = ""
+    
+    # Digest 认证 Realm
+    realm = "rivision-hub"
+    
+    # 心跳超时倍数
+    keepalive_timeout = 3
+    
+    # 心跳间隔 (秒)
+    keepalive_interval = 1
+    
+    # 自动注册设备
+    auto_register = true
+  
+  # RTSP 中继服务配置
+  [owl.rtsp]
+    # RTSP 监听地址 (TCP)
+    listen = ":8554"
+    
+    # 基础 URL
+    base_url = "rtsp://127.0.0.1:8554"
+    
+    # 最大流数量
+    max_streams = 2048
+    
+    # 路径前缀
+    path_prefix = "/stream"
+    
+    # 认证 (none/basic/digest)
+    auth = "none"
+    username = ""
+    password = ""
+  
+  # ONVIF 设备发现配置
+  [owl.onvif]
+    enabled = true
+    discovery = true
+    discovery_timeout = 5
+    discovery_address = "239.255.255.250:3702"
+    default_username = ""
+    default_password = ""
+
+# =============================================================================
+# LLM 服务 (hub_ai 独立服务)
+#
+# 架构说明:
+#   - rivision-hub-ai.service (systemd) 独立管理 llama-server 生命周期
+#   - rivision-hub-app.service (hub_app) 通过 HTTP 连接 llama-server 进行推理
+#   - hub_app 不再管理 hub_ai 子进程
+#
+# 配置说明:
+#   hub_app.toml 只配置 llama-server 连接端点
+#   模型参数 (模型路径、NPU 核心等) 在 hub_ai.yaml 中配置
+# =============================================================================
+
+[llm]
+  # LLM 服务启用
+  enabled = true
+
+  # llama-server HTTP 端点 (hub_app 直接连接)
+  llm_server_host = "127.0.0.1"
+  llm_server_port = 9090
+
+  # 启动超时 (等待 llama-server 就绪)
+  startup_timeout = "120s"
+  
+  # 健康检查配置
+  health_check_interval = "5s"
+  health_check_timeout = "3s"
+
+# =============================================================================
+# 数据库 (SQLite)
+# =============================================================================
+
+[database]
+  # SQLite 数据库路径
+  dsn = "./data/rivision-hub.db"
+  
+  # 调试模式
+  debug = false
+  
+  # 连接池大小
+  max_open_conns = 25
+  max_idle_conns = 5
+  conn_max_lifetime = "5m"
+
+# =============================================================================
+# 日志
+# =============================================================================
+
+[log]
+  # 日志级别: debug, info, warn, error
+  level = "info"
+  
+  # 日志目录
+  dir = "./logs"
+  
+  # 单文件最大大小 (MB)
+  max_size = 100
+  
+  # 保留文件数
+  max_backups = 7
+  
+  # JSON 格式
+  json = true

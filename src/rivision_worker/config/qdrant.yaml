@@ -1,0 +1,114 @@
+# =============================================================================
+# Qdrant Configuration for rivision-worker-v3
+# =============================================================================
+# 本文件由 install-worker.sh 复制到:
+#   /opt/rivision/rivision-worker/config/qdrant.yaml
+# 不要修改此处（install-worker.sh 会覆盖）。
+# 实际生效的是 /opt 下的副本，与 worker_app.yaml 同生命周期。
+#
+# v3 设计: Qdrant 与 worker_app 部署在同一节点，通过 127.0.0.1:6333 访问
+#
+# 目录结构 (FHS 标准 + 生命周期分层):
+#
+#   /opt/rivision/rivision-worker/
+#     bin/qdrant                    ← 二进制 (静态, prebuilt RISC-V64)
+#     config/qdrant.yaml            ← 本文件 (升级随包)
+#
+#   /var/lib/rivision/qdrant/       ← 持久数据 (需备份)
+#     storage/                      ←   热数据: 向量 + payload
+#     archive/                      ←   冷数据: 归档向量
+#
+#   /var/cache/rivision/qdrant/     ← 缓存 (可重建)
+#     snapshots/                    ←   快照 (导出/恢复用)
+#     tmp/                          ←   临时文件
+#
+#   /var/log/rivision/qdrant/       ← 日志 (独立轮转)
+#     qdrant.log                    ←   on-disk log
+#
+# CLI 参数说明:
+#   --config-path /opt/rivision/rivision-worker/config/qdrant.yaml
+#   --uri         http://127.0.0.1:6333
+#   --disable-telemetry
+# =============================================================================
+
+log_level: INFO
+
+# 持久数据 / 缓存路径 (FHS 合规)
+storage:
+  # 热数据: 向量 + payload, 备份关键
+  storage_path: /var/lib/rivision/qdrant/storage
+
+  # 快照目录 (注意: 这里是 qdrant 自动快照的目录, 不是 manual export)
+  # 实际手动导出 snapshot 通过 API: POST /collections/{name}/snapshots
+  # 导出文件落在这里, 可被 cron 脚本 mv 到 /var/cache 外部存储
+  snapshots_path: /var/cache/rivision/qdrant/snapshots
+
+  # 临时文件 (optimizer 重写时的 scratch space)
+  # 重启可清, 不会丢数据 (qdrant 会从 WAL 恢复)
+  temp_path: /var/cache/rivision/qdrant/tmp
+
+  # payload 全部落盘, 不占 RAM
+  on_disk_payload: true
+
+  # 单节点写并发
+  update_concurrency: null
+
+  wal:
+    wal_capacity_mb: 32
+    wal_segments_ahead: 0
+
+  # 单节点
+  node_type: "Normal"
+
+  performance:
+    max_search_threads: 0
+    optimizer_cpu_budget: 0
+    update_rate_limit: null
+
+  optimizers:
+    deleted_threshold: 0.2
+    vacuum_min_vector_number: 1000
+    default_segment_number: 0
+    max_segment_size_kb: null
+    indexing_threshold_kb: 10000
+    flush_interval_sec: 5
+    max_optimization_threads: null
+
+  hnsw_index:
+    m: 16
+    ef_construct: 100
+    full_scan_threshold_kb: 10000
+    max_indexing_threads: 0
+    on_disk: false
+
+  # 单节点副本
+  collection:
+    replication_factor: 1
+    write_consistency_factor: 1
+    vectors:
+      on_disk: null
+
+  max_collections: null
+
+service:
+  max_request_size_mb: 32
+  max_workers: 0
+
+  # HTTP REST API — worker_app 访问地址
+  # 与 worker_app.yaml 中的 vector.addr: http://127.0.0.1:6333 一致
+  host: 0.0.0.0
+  http_port: 6333
+
+  # 禁用 gRPC（单节点只用 REST，减少 ~20MB 内存）
+  grpc_port: null
+
+  enable_cors: true
+  enable_tls: false
+  verify_https_client_certificate: false
+
+cluster:
+  # 单节点，不启用分布式 cluster
+  enabled: false
+
+# 关闭匿名统计
+telemetry_disabled: true

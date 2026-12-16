@@ -1,0 +1,53 @@
+[Unit]
+Description=RiVision Hub AI - LLM Inference Engine (llama-server supervisor)
+Documentation=https://github.com/rivision/rivision
+After=network.target
+
+# hub_ai manages llama-server lifecycle with auto-restart on crash.
+# hub_app (rivision-hub-app) connects directly to llama-server on port 9090.
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__INSTALL_DIR__
+
+# Clear ALL SpacemiT environment variables before hub_ai starts.
+# hub_ai fork+exec's llama-server, and libggml-cpu.so.0's spine_env_info
+# constructor uses SPACEMIT_PERFER_CORE_ID internally during DSO load.
+# If these variables are inherited with stale/wrong values, llama-server
+# abort()s with std::invalid_argument (signal 6).
+UnsetEnvironment=SPACEMIT_PERFER_CORE_ID SPACEMIT_CORE_ARCH SPACEMIT_EP_INTRA_THREAD_AFFINITY
+
+# hub_ai 只接受 --config 参数（从配置文件读取所有参数）
+ExecStart=__INSTALL_DIR__/bin/hub_ai --config __INSTALL_DIR__/config/hub_ai.yaml
+
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=120
+
+# 文件描述符限制
+LimitNOFILE=65535
+LimitNPROC=65535
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rivision-hub-ai
+
+# 安全加固
+NoNewPrivileges=false
+ProtectSystem=strict
+ProtectHome=true
+# __LLAMA_BIN__ 由 install.sh 替换为:
+#   - riscv64: __INSTALL_DIR__/lib
+#   - x86_64:  __INSTALL_DIR__/lib (与 riscv64 一致, llama-server 在 bin/)
+Environment="LD_LIBRARY_PATH=__LLAMA_BIN__"
+# __RW_PATHS__ 由 install.sh 替换为:
+#   - riscv64: __INSTALL_DIR__/logs __INSTALL_DIR__/data
+#   - x86_64:  __INSTALL_DIR__/logs __INSTALL_DIR__/data (llama-server 在 bin/)
+ReadWritePaths=__RW_PATHS__
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

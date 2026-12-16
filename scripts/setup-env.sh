@@ -9,7 +9,7 @@
 #
 # 支持的依赖:
 #   [必需] Go 1.25+          — 所有 Go 组件编译
-#   [必需] cmake             — ZLMediaKit / yolo-server 编译
+#   [必需] cmake             — Hub C++ 组件 / simple-rtsp-server 编译
 #   [必需] gcc/g++           — C/C++ 编译
 #   [可选] Node.js 18+       — Web 前端构建
 #   [运行] spacemit-onnxruntime — ONNX Runtime + SpacemiT EP (embed/yolo-server)

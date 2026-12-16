@@ -2,7 +2,7 @@
 # scripts/build-rtsp-server.sh — 在 K3 上从源码编译 simple-rtsp-server
 #
 # 用法:
-#   ./scripts/build-rtsp-server.sh              # 编译并安装到 embed/binaries
+#   ./scripts/build-rtsp-server.sh              # 编译并安装到 tools/rivision_sim/bin
 #   ./scripts/build-rtsp-server.sh --clean      # 清理构建缓存
 #
 # 源码: https://github.com/BreakingY/simple-rtsp-server
@@ -11,12 +11,12 @@ set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_CACHE="$ROOT/.cache/simple-rtsp-server"
-TARGET_DIR="$ROOT/src/rivision_cli/internal/embed/binaries"
+TARGET_DIR="$ROOT/tools/rivision_sim/bin"
 ARCH="$(uname -m)"
 REPO_URL="https://github.com/BreakingY/simple-rtsp-server.git"
 BRANCH="master"
 
-BINARY_NAME="rtsp_server-linux-${ARCH}"
+BINARY_NAME="rtsp-server"
 
 # 参数解析
 CLEAN=false
@@ -96,6 +96,8 @@ fi
 mkdir -p "$TARGET_DIR"
 cp "$BUILT_BIN" "$TARGET_DIR/$BINARY_NAME"
 chmod +x "$TARGET_DIR/$BINARY_NAME"
+# run.sh 启动时需要同目录下的 librtsp_server.so
+find "$BUILD_CACHE/src" -name 'librtsp_server.so' -exec cp {} "$TARGET_DIR/" \; 2>/dev/null || true
 
 log "完成: $TARGET_DIR/$BINARY_NAME"
 ls -lh "$TARGET_DIR/$BINARY_NAME"

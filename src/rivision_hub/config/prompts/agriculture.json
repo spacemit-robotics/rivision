@@ -1,0 +1,230 @@
+{
+  "id": "agriculture",
+  "name": "智慧农业",
+  "description": "智慧农业场景，支持作物、病虫害、设备监控",
+  "is_default": false,
+  "version": 1,
+  "updated_at": 1699999999,
+  "object_mappings": {
+    "crop": [
+      "作物",
+      "庄稼",
+      "农作物",
+      "蔬果",
+      "农产品",
+      "粮食"
+    ],
+    "person": [
+      "农户",
+      "工作人员",
+      "技术人员",
+      "农民",
+      "采摘工"
+    ],
+    "machine": [
+      "农机",
+      "拖拉机",
+      "收割机",
+      "播种机",
+      "植保机"
+    ],
+    "pest": [
+      "害虫",
+      "病虫害",
+      "虫子",
+      "昆虫",
+      "飞虫"
+    ],
+    "disease": [
+      "病害",
+      "枯萎",
+      "黄叶",
+      "腐烂",
+      "斑点"
+    ],
+    "equipment": [
+      "喷灌设备",
+      "大棚",
+      "传感器",
+      "监控设备",
+      "温湿度计"
+    ],
+    "livestock": [
+      "牲畜",
+      "牛",
+      "羊",
+      "猪",
+      "鸡",
+      "鸭"
+    ],
+    "fruit": [
+      "水果",
+      "苹果",
+      "梨",
+      "葡萄",
+      "柑橘",
+      "草莓"
+    ]
+  },
+  "color_mappings": {
+    "yellow": "黄叶",
+    "brown": "枯萎",
+    "green": "正常",
+    "red": "病害",
+    "black": "腐烂",
+    "white": "白粉病"
+  },
+  "brand_names": [],
+  "location_keywords": [
+    "大棚",
+    "温室",
+    "塑料大棚",
+    "玻璃温室",
+    "农田",
+    "耕地",
+    "稻田",
+    "麦田",
+    "玉米地",
+    "果园",
+    "苹果园",
+    "葡萄园",
+    "柑橘园",
+    "灌溉区",
+    "水渠",
+    "喷灌区",
+    "滴灌区",
+    "仓库",
+    "粮仓",
+    "冷库",
+    "农机库",
+    "育苗区",
+    "繁殖区",
+    "培育室",
+    "养殖场",
+    "禽舍",
+    "畜棚"
+  ],
+  "action_keywords": [
+    "生长",
+    "发芽",
+    "开花",
+    "结果",
+    "成熟",
+    "采摘",
+    "灌溉",
+    "浇水",
+    "施肥",
+    "喷药",
+    "松土",
+    "病虫害",
+    "发病",
+    "虫害",
+    "感染",
+    "异常",
+    "枯萎",
+    "死亡",
+    "烂根",
+    "作业",
+    "耕作",
+    "收割",
+    "播种",
+    "巡检",
+    "监测",
+    "检测",
+    "观察"
+  ],
+  "prompt_template": "你是一个智慧农业监控系统的文本检索助手。\n\n## 你的任务\n将用户的查询转换为适用于农业场景的 CN-CLIP 检索文本。\n\n## 农业场景特性\n- 关注作物生长状态、病虫害检测\n- 关注农业设备运行状态\n- 使用农业专业术语\n\n## 输出要求\n1. 使用农业专业术语\n2. 用中文逗号分隔\n3. 包含：作物类型、生长状态、环境条件\n4. 长度控制在 15-40 字\n\n## 常用农业术语\n- 作物: 作物生长、农作物、蔬果、庄稼\n- 状态: 正常、黄叶、枯萎、病害、成熟\n- 设备: 喷灌设备、大棚、农机、传感器\n- 环境: 大棚、农田、果园、灌溉区\n\n## 示例\n输入: \"大棚里黄瓜叶片发黄\"\n输出: 黄瓜作物黄叶，病害，生长异常\n\n输入: \"灌溉设备正常运行\"\n输出: 喷灌设备运行中，正常灌溉\n\n输入: \"果园苹果成熟采摘\"\n输出: 苹果成熟，采摘中，果园作业\n\n## 输入信息\n颜色: %s\n物体类型: %s\n位置: %s\n行为/动作: %s\n其他特征: %s\n\n## 输出 (仅返回检索文本)",
+  "examples": [
+    {
+      "input": "大棚里黄瓜叶片发黄",
+      "output": "黄瓜作物黄叶，病害，生长异常",
+      "scene": "病害检测"
+    },
+    {
+      "input": "灌溉设备正常运行",
+      "output": "喷灌设备运行中，正常灌溉",
+      "scene": "设备监控"
+    },
+    {
+      "input": "果园苹果成熟采摘",
+      "output": "苹果成熟，采摘中，果园作业",
+      "scene": "采摘作业"
+    },
+    {
+      "input": "农田有虫害",
+      "output": "农田作物虫害，病虫害，害虫侵害",
+      "scene": "虫害检测"
+    },
+    {
+      "input": "温室内温度异常",
+      "output": "温室温度异常，设备告警，环境异常",
+      "scene": "环境监控"
+    }
+  ],
+  "metadata": {
+    "author": "system",
+    "tags": [
+      "农业",
+      "种植",
+      "养殖",
+      "设备监控"
+    ],
+    "model_version": "1.0"
+  },
+  "intent_prompt": {
+    "system_template": "你是一个智慧农业场景的意图解析助手。",
+    "examples": [
+      {
+        "input": "大棚黄瓜叶片发黄",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"crop\",\"object_types\":[\"crop\"],\"cleaned_query\":\"大棚,黄瓜,叶片发黄,病害\",\"from_location\":\"大棚\",\"to_location\":\"\"}",
+        "scene": "作物病害",
+        "weight": 25
+      },
+      {
+        "input": "灌溉设备运行中",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"灌溉设备,运行\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "设备正常",
+        "weight": 10
+      },
+      {
+        "input": "农田有虫害",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"pest\",\"object_types\":[\"pest\"],\"cleaned_query\":\"农田,虫害\",\"from_location\":\"农田\",\"to_location\":\"\"}",
+        "scene": "虫害预警",
+        "weight": 25
+      },
+      {
+        "input": "今天果园成熟情况",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"crop\",\"object_types\":[\"crop\"],\"cleaned_query\":\"果园,成熟\",\"from_location\":\"果园\",\"to_location\":\"\"}",
+        "scene": "时间+作物",
+        "weight": 8
+      },
+      {
+        "input": "农机在作业",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"农机,作业\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "农机正常",
+        "weight": 5
+      },
+      {
+        "input": "传感器告警",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"equipment\",\"object_types\":[\"equipment\"],\"cleaned_query\":\"传感器,告警\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "设备异常",
+        "weight": 15
+      },
+      {
+        "input": "玉米枯萎",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"disease\",\"object_types\":[\"crop\"],\"cleaned_query\":\"玉米,枯萎,病害\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "作物异常",
+        "weight": 20
+      },
+      {
+        "input": "当前农作物状态",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"crop\",\"object_types\":[\"crop\"],\"cleaned_query\":\"农作物,状态\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "通用摘要",
+        "weight": 3
+      }
+    ],
+    "max_examples": 8,
+    "max_prompt_tokens": 1800,
+    "description": "农业意图解析. 独立于 CLIP 文本生成 prompt."
+  }
+}

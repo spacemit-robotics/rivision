@@ -1,0 +1,59 @@
+[Unit]
+Description=RiVision Worker App - SpacemiT Edge Inference & Stream Management
+After=network.target
+Wants=vision-taskd.service
+After=vision-taskd.service
+
+#   - vision-taskd.service  (AI 推理引擎, 必须先启动)
+#   - rivision-worker-qdrant.service (向量数据库, Qdrant)
+# worker_app 通过 HTTP API 访问 Qdrant (127.0.0.1:6333)
+# go2rtc 由 worker_app 内嵌管理 (GortsplibRelay)，无需独立 service
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__INSTALL_DIR__
+
+# systemd 自动创建 /run/rivision/ (RuntimeDirectory 必须在 [Service] 段)
+# 用于 NodeID 持久化 (worker.node_id), 服务重启后保留
+RuntimeDirectory=rivision
+RuntimeDirectoryMode=0755
+
+# 显式指定避免 systemd 切换工作目录后的路径歧义
+ExecStart=__INSTALL_DIR__/bin/worker_app --config __INSTALL_DIR__/config/worker_app.yaml
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rivision-worker-app
+LimitNOFILE=65535
+LimitNPROC=65535
+
+# 动态库路径
+Environment="LD_LIBRARY_PATH=__INSTALL_DIR__/lib:$LD_LIBRARY_PATH"
+
+# 注: 节点身份信息 (node_id / name / hub_address) 现在从 worker_app.yaml 读取,
+#   模板占位符 __NODE_ID__ / __WORKER_NAME__ 已不再被 sed 替换.
+#   如需在部署时根据节点定制, 可通过 env 覆盖 worker_app.yaml 中的 worker.node_id.
+
+# 资源限制: worker_app 内嵌 go2rtc, 适当增加内存
+MemoryMax=1536M
+MemorySwapMax=0
+TasksMax=4096
+
+# SpacemiT K3 平台: MPP 视频解码需要 /dev/video* (V4L2)
+SupplementaryGroups=video
+
+# NPU TCM 清理 (worker_app 启动前防止残留 TCM 阻塞)
+# 仅在 Bianbu / SpacemiT 平台上有此工具
+ExecStartPre=-/usr/bin/spacemit-tcm-smi -c
+ExecStopPost=-/usr/bin/spacemit-tcm-smi -c
+
+# 优雅关闭: worker_app 内部监听 SIGTERM, 30s 退出
+TimeoutStopSec=90
+KillMode=mixed
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

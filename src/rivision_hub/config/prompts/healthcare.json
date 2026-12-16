@@ -1,0 +1,204 @@
+{
+  "id": "healthcare",
+  "name": "医疗健康",
+  "description": "医疗健康场景，支持病房看护、人员检测、设备监控",
+  "is_default": false,
+  "version": 1,
+  "updated_at": 1699999999,
+  "object_mappings": {
+    "patient": [
+      "病人",
+      "患者",
+      "病患",
+      "住院病人"
+    ],
+    "doctor": [
+      "医生",
+      "医师",
+      "大夫",
+      "主治医生"
+    ],
+    "nurse": [
+      "护士",
+      "护理人员",
+      "护工"
+    ],
+    "staff": [
+      "医护人员",
+      "医院员工",
+      "工作人员"
+    ],
+    "visitor": [
+      "探视人员",
+      "家属",
+      "访客"
+    ],
+    "wheelchair": [
+      "轮椅",
+      "轮椅患者"
+    ],
+    "bed": [
+      "病床",
+      "床位",
+      "住院床"
+    ],
+    "equipment": [
+      "医疗设备",
+      "监护仪",
+      "输液泵",
+      "呼吸机"
+    ],
+    "mask": [
+      "口罩",
+      "防护面罩"
+    ],
+    "uniform": [
+      "白大褂",
+      "护士服",
+      "防护服"
+    ]
+  },
+  "color_mappings": {
+    "white": "白色",
+    "blue": "蓝色",
+    "green": "绿色",
+    "red": "红色",
+    "gray": "灰色",
+    "yellow": "黄色"
+  },
+  "brand_names": [],
+  "location_keywords": [
+    "病房",
+    "重症病房",
+    "ICU",
+    "普通病房",
+    "走廊",
+    "护士站",
+    "医生办公室",
+    "手术室",
+    "急诊室",
+    "门诊",
+    "药房",
+    "检验科",
+    "放射科",
+    "输液室",
+    "候诊区",
+    "挂号处"
+  ],
+  "action_keywords": [
+    "卧床",
+    "行走",
+    "坐立",
+    "活动",
+    "输液",
+    "检查",
+    "治疗",
+    "手术",
+    "护理",
+    "巡房",
+    "查房",
+    "告警",
+    "异常",
+    "紧急",
+    "跌倒",
+    "离开",
+    "滞留",
+    "探视",
+    "探望",
+    "陪护"
+  ],
+  "prompt_template": "你是一个医疗健康监控系统的文本检索助手。\n\n## 你的任务\n将用户的查询转换为适用于医疗场景的 CN-CLIP 检索文本。\n\n## 医疗场景特性\n- 关注病人状态、医护人员行为\n- 关注医疗设备运行状态\n- 使用医疗专业术语\n\n## 输出要求\n1. 使用医疗专业术语\n2. 用中文逗号分隔\n3. 包含：人员类型、状态动作、设备状态\n4. 长度控制在 15-40 字\n\n## 常用医疗术语\n- 人员: 病人、护士、医生、护工、家属\n- 状态: 卧床、行走、坐立、输液、检查\n- 告警: 异常告警、紧急、跌倒告警\n\n## 示例\n输入: \"ICU病房病人异常\"\n输出: ICU病房病人异常，告警，紧急状态\n\n输入: \"护士站有人员走动\"\n输出: 护士站人员走动，医护人员，走廊活动\n\n## 输入信息\n颜色: %s\n物体类型: %s\n位置: %s\n行为/动作: %s\n其他特征: %s\n\n## 输出 (仅返回检索文本)",
+  "examples": [
+    {
+      "input": "ICU病房病人异常",
+      "output": "ICU病房病人异常，告警，紧急状态",
+      "scene": "病人监护"
+    },
+    {
+      "input": "护士站有人员走动",
+      "output": "护士站人员走动，医护人员，走廊活动",
+      "scene": "人员检测"
+    },
+    {
+      "input": "病人跌倒告警",
+      "output": "病人跌倒，跌倒告警，紧急情况",
+      "scene": "异常检测"
+    },
+    {
+      "input": "病房家属探视",
+      "output": "病房家属探视，探视人员，陪护中",
+      "scene": "人员管理"
+    },
+    {
+      "input": "医疗设备运行正常",
+      "output": "医疗设备运行正常，监护正常",
+      "scene": "设备监控"
+    }
+  ],
+  "metadata": {
+    "author": "system",
+    "tags": [
+      "医疗",
+      "健康",
+      "病房监护",
+      "设备监控"
+    ],
+    "model_version": "1.0"
+  },
+  "intent_prompt": {
+    "system_template": "你是一个医疗健康场景的意图解析助手。",
+    "examples": [
+      {
+        "input": "病人摔倒",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"病人,摔倒,异常\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "医疗紧急",
+        "weight": 30
+      },
+      {
+        "input": "护士在巡房",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"staff\",\"object_types\":[\"staff\"],\"cleaned_query\":\"护士,巡房\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "正常查房",
+        "weight": 8
+      },
+      {
+        "input": "急诊室有情况",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"急诊室,情况\",\"from_location\":\"急诊室\",\"to_location\":\"\"}",
+        "scene": "急诊",
+        "weight": 25
+      },
+      {
+        "input": "老人离开病床",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"person\",\"object_types\":[\"person\"],\"cleaned_query\":\"老人,离开病床\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "看护异常",
+        "weight": 30
+      },
+      {
+        "input": "今天手术排程",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"手术,排程\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "时间+任务",
+        "weight": 5
+      },
+      {
+        "input": "穿白大褂的医生",
+        "output": "{\"intent\":\"vehicle_search\",\"color\":\"白色\",\"vehicle_type\":\"staff\",\"object_types\":[\"staff\"],\"cleaned_query\":\"医生,白大褂\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "颜色+人物",
+        "weight": 10
+      },
+      {
+        "input": "设备监护告警",
+        "output": "{\"intent\":\"anomaly_check\",\"color\":\"\",\"vehicle_type\":\"machine\",\"object_types\":[\"machine\"],\"cleaned_query\":\"设备,监护,告警\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "设备告警",
+        "weight": 20
+      },
+      {
+        "input": "当前病房情况",
+        "output": "{\"intent\":\"summary_search\",\"color\":\"\",\"vehicle_type\":\"\",\"object_types\":[],\"cleaned_query\":\"病房,情况\",\"from_location\":\"\",\"to_location\":\"\"}",
+        "scene": "通用摘要",
+        "weight": 3
+      }
+    ],
+    "max_examples": 8,
+    "max_prompt_tokens": 1800,
+    "description": "医疗意图解析. 独立于 CLIP 文本生成 prompt."
+  }
+}
