@@ -1,0 +1,125 @@
+{
+  "version": 3,
+  "data_root": ".",
+  "data_root_note": "the paths are relative to the root of the repository: the examples resolve ./models/... against the working directory of the process",
+  "layout_note": "models/model_zoo/ mirrors the SpacemiT model zoo (https://archive.spacemit.com/spacemit-ai/model_zoo/): vision/<family>/ for the detectors and the classifiers, embed/ for the embeddings, vlm/ for the vision language models. a file of the zoo keeps the path of the zoo, so that a reader can go from the manifest to the archive entry",
+  "groups": {
+    "core": {
+      "description": "the YOLOv8n detector and the labels of COCO: what 14 of the 15 examples need",
+      "models": [
+        "models/model_zoo/vision/yolov8/yolov8n.q.onnx",
+        "models/model_zoo/vision/yolov8/coco.names"
+      ]
+    },
+    "classifier": {
+      "description": "the classifier of the cascade and on-demand examples",
+      "models": [
+        "models/model_zoo/vision/resnet/classifier_ppresnet50.onnx",
+        "models/model_zoo/vision/resnet/imagenet_classes.txt"
+      ]
+    },
+    "clip": {
+      "description": "the Chinese CLIP: the text tower, the vision tower and the vocabulary (the embedding examples)",
+      "models": [
+        "models/model_zoo/embed/cn_clip_text.onnx",
+        "models/model_zoo/embed/cn_clip_vision.onnx",
+        "models/model_zoo/embed/vocab.txt"
+      ]
+    },
+    "vlm": {
+      "description": "the FastVLM: the vision encoder and the text decoder (the multimodal example)",
+      "models": [
+        "models/model_zoo/vlm/fastvlm/fastvlm_vision.f16.onnx",
+        "models/model_zoo/vlm/fastvlm/fastvlm-text-0.5B-Q4_1.gguf",
+        "models/model_zoo/vlm/fastvlm/config.json"
+      ]
+    }
+  },
+  "archives": {
+    "fastvlm-mm-0.5b-q4_1.tar.gz": {
+      "source": "https://archive.spacemit.com/spacemit-ai/model_zoo/vlm/fastvlm-mm-0.5b-q4_1.tar.gz",
+      "size": 802927712,
+      "md5": "19e745d9163c6d38e4d99cd82b1a1a13",
+      "note": "one tarball holds the vision encoder, the text decoder and config.json: it is downloaded once and unpacked into models/model_zoo/vlm/fastvlm/"
+    }
+  },
+  "models": {
+    "models/model_zoo/vision/yolov8/yolov8n.q.onnx": {
+      "group": "core",
+      "kind": "detector",
+      "source": "https://archive.spacemit.com/spacemit-ai/model_zoo/vision/yolov8/yolov8n.q.onnx",
+      "size": 3535915,
+      "md5": "1d9d033fdc94014469126891621f65f6",
+      "note": "the batch 1 model. mkbatch.py makes the batch N one (yolov8n.q_b4.onnx) for the multi camera examples"
+    },
+    "models/model_zoo/vision/yolov8/coco.names": {
+      "group": "core",
+      "kind": "labels",
+      "belongs_to": "models/model_zoo/vision/yolov8/yolov8n.q.onnx",
+      "source": null,
+      "location": "repository",
+      "note": "the 80 labels of the classes of YOLOv8n, kept next to the detector they belong to: it is 4 KB and every detector example needs it"
+    },
+    "models/model_zoo/vision/resnet/classifier_ppresnet50.onnx": {
+      "group": "classifier",
+      "kind": "classifier",
+      "source": null,
+      "location": "repository",
+      "size": 102567035,
+      "md5": "a4c2b27b8a9ae0165f520c8c00fa6aad",
+      "note": "no public url was verified for this exact file: the model zoo publishes resnet50.q.onnx (https://archive.spacemit.com/spacemit-ai/model_zoo/vision/resnet/resnet50.q.onnx), which is a DIFFERENT 25 MB model. it is shipped in the tree so that the cascade and on-demand examples run out of the box"
+    },
+    "models/model_zoo/vision/resnet/imagenet_classes.txt": {
+      "group": "classifier",
+      "kind": "labels",
+      "belongs_to": "models/model_zoo/vision/resnet/classifier_ppresnet50.onnx",
+      "source": null,
+      "location": "repository",
+      "note": "the 1000 labels of ImageNet, shipped in the tree next to the classifier (10 KB)"
+    },
+    "models/model_zoo/embed/cn_clip_text.onnx": {
+      "group": "clip",
+      "kind": "text_encoder",
+      "source": "https://archive.spacemit.com/spacemit-ai/model_zoo/embed/cn_clip_text.onnx",
+      "size": 409585120
+    },
+    "models/model_zoo/embed/cn_clip_vision.onnx": {
+      "group": "clip",
+      "kind": "vision_encoder",
+      "source": "https://archive.spacemit.com/spacemit-ai/model_zoo/embed/cn_clip_vision.onnx",
+      "size": 345839119
+    },
+    "models/model_zoo/embed/vocab.txt": {
+      "group": "clip",
+      "kind": "vocabulary",
+      "belongs_to": "models/model_zoo/embed/cn_clip_text.onnx",
+      "source": null,
+      "location": "repository",
+      "note": "the 21128 tokens of the Chinese CLIP tokenizer (108 KB). it is not published separately in the model zoo, and the tokenizer cannot work without it: it is shipped in the tree so that only the towers are downloaded"
+    },
+    "models/model_zoo/vlm/fastvlm/fastvlm_vision.f16.onnx": {
+      "group": "vlm",
+      "kind": "vision_encoder",
+      "archive": "fastvlm-mm-0.5b-q4_1.tar.gz",
+      "archive_member": "fastvlm-mm-0.5b-q4_1/fastvlm_vision.f16.onnx",
+      "size": 252829238,
+      "md5": "54dd8a3674e2be72a36bf9b2d6402a7e"
+    },
+    "models/model_zoo/vlm/fastvlm/fastvlm-text-0.5B-Q4_1.gguf": {
+      "group": "vlm",
+      "kind": "text_decoder",
+      "archive": "fastvlm-mm-0.5b-q4_1.tar.gz",
+      "archive_member": "fastvlm-mm-0.5b-q4_1/fastvlm-text-0.5B-Q4_1.gguf",
+      "size": 919052832,
+      "md5": "9d026d3170b4bf0668c49c903e21889e"
+    },
+    "models/model_zoo/vlm/fastvlm/config.json": {
+      "group": "vlm",
+      "kind": "configuration",
+      "archive": "fastvlm-mm-0.5b-q4_1.tar.gz",
+      "archive_member": "fastvlm-mm-0.5b-q4_1/config.json",
+      "size": 248,
+      "note": "it names the two files above and the hidden size (896) of the text model"
+    }
+  }
+}

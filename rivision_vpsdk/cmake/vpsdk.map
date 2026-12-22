@@ -1,0 +1,80 @@
+/*
+    the VERSION SCRIPT of the shared library of the sdk.
+
+    it is the BACKSTOP of the visibility: the annotations of the headers
+    (VPSDK_API) say what SHOULD be exported, and this file says what IS
+    exported.  a symbol that is not in this file is not in the ABI of the
+    library, whatever the annotations say.
+
+    WHY IT EXISTS:
+    the sdk embeds the whole engine.  before the fix, the library exported
+    1725 symbols and only 50 of them belonged to the public api.  the
+    internal symbols of the engine were part of the ABI, and they
+    collided with the symbols of the other libraries of the process.
+
+    WHY A VERSION SCRIPT AND NOT ONLY THE ANNOTATIONS:
+    the annotations live in the headers, and a header is copied around,
+    edited by hand, and read by tools that never compile it.  this file
+    lives in the build system, it is reviewed, and it is the single place
+    that decides what the ABI is.
+
+    THE TAG:
+    the symbols are exported under the tag VPSDK_1.0.  a future version
+    that breaks the ABI exports them under another tag, and the two can
+    live in the same process (the loader keeps the one that was asked
+    for).
+
+    THE LOCAL SYMBOLS:
+    everything that is not matched by a pattern is LOCAL: it is not
+    exported, and it is not even in the dynamic symbol table.  the
+    internal symbols of the engine are therefore invisible outside of
+    the library.
+
+    NOTE ON THE SYNTAX:
+    this file is read by the LINKER, not by cmake: the comments are the
+    C ones, and a "#[[ ... ]]" block is a SYNTAX ERROR for the linker.
+*/
+
+VPSDK_1.0 {
+    global:
+        /* the whole namespace of the public api.
+
+           the pattern covers the classes, the methods, the destructors,
+           the inline functions that are emitted, and the typeinfo and the
+           vtables of the classes: the application that catches an
+           exception of the sdk needs the typeinfo, and the application
+           that deletes a vpsdk::Error through a base class needs the
+           vtable.
+
+           THE PATTERN IS DELIBERATELY BROAD: "_Z*5vpsdk*" covers every
+           mangling that the namespace produces:
+             _ZN5vpsdk...    a function or a method
+             _ZNK5vpsdk...   a CONST method (the K is the qualifier)
+             _ZTVN5vpsdk...  the vtable
+             _ZTIN5vpsdk...  the typeinfo
+             _ZTSN5vpsdk...  the name of the typeinfo
+             _ZGV5vpsdk...   the guard variable of a static local
+
+           it is tempting to write only "_ZN5vpsdk*", and it SILENTLY
+           drops every const method: the library then exports the
+           constructor and the destructor, and the application fails to
+           link with "undefined reference to vpsdk::Pipeline::stats()
+           const" for a symbol that IS in the library.
+
+           the length of the name is in the mangling: it is 5 for
+           "vpsdk" and 6 for a namespace of six letters.  a mistake here
+           is INVISIBLE at the configure time (the script is accepted),
+           and it shows up as a link error. */
+        _Z*5vpsdk*;
+
+        /* the C entry points, if any are added later. */
+        vpsdk_*;
+
+    local:
+        /* EVERYTHING ELSE IS LOCAL.
+
+           the engine (vp_objects, vp_nodes, vp_utils, vp_media, ...), the
+           opencv, the onnxruntime and the vendor libraries are all
+           invisible outside of the library. */
+        *;
+};

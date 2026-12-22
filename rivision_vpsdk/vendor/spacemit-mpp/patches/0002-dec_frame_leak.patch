@@ -1,0 +1,41 @@
+--- a/al/vcodec/linlonv5v7/linlonv5v7_dec.c	2026-11-23 16:36:39.861983655 +0800
++++ b/al/vcodec/linlonv5v7/linlonv5v7_dec.c	2026-11-23 16:36:39.869193404 +0800
+@@ -795,6 +795,26 @@
+     ALLinlonv5v7DecContext *context = (ALLinlonv5v7DecContext *)ctx;
+     S32 ret = 0;
+ 
++    /*
++     * THE DESTRUCTION OF THE WRAPPER OF THE FRAME.
++     *
++     * WHY:
++     * al_dec_request_output_frame_2 creates the wrapper (the MppFrame)
++     * of every frame that it gives away, and it hands the wrapper to the
++     * caller inside the MppData.  the caller gives the MppData back
++     * here, when the buffer is recycled, but the wrapper was never
++     * destroyed: it was leaked once per decoded frame (128 bytes per
++     * frame, about 18 kB per second with five streams at 30 fps, about
++     * 9 MB in nine minutes).
++     *
++     * the wrapper is destroyed HERE, because the plugin is the one that
++     * created it.  the DATA of the frame are the dma-bufs of the
++     * decoder: FRAME_Free never touches them (for a frame of the type
++     * DMABUF_EXTERNAL it only nulls the pointers), so the buffer is
++     * still given back to the decoder by the queueBuffer below.
++     */
++    MppFrame *pFrameToDestroy = FRAME_GetFrame(src_data);
++
+     MppFrame *frame = FRAME_GetFrame(src_data);
+     S32 buf_idx = FRAME_GetID(frame);
+     // debug("release output idx = %d", buf_idx);
+@@ -818,6 +838,11 @@
+         context->pVdecPara->bIsBufferInDecoder[buf_idx] = MPP_TRUE;
+     }
+ 
++    /* the wrapper of the frame is given back (see the comment above) */
++    if (pFrameToDestroy) {
++        FRAME_Destory(pFrameToDestroy);
++    }
++
+     return MPP_OK;
+ }
+ 

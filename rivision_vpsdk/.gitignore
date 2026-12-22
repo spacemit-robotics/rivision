@@ -1,0 +1,244 @@
+# ---------------------------------------------------------------------
+# the files that must NOT be in the repository.
+# ---------------------------------------------------------------------
+#
+# WHY THE RULES ARE WHAT THEY ARE:
+#
+#   - the build trees are generated: they are big (hundreds of MB), and
+#     they hold the ABSOLUTE paths of the machine that built them.  a
+#     tree that holds them cannot be cloned anywhere else.
+#
+#   - the binaries of the vendor are BINARIES of the target board: they
+#     are riscv64 ELF files, and they are NOT built by this repository.
+#     they are provisioned by the deployment (see docs/INTEGRATION.md).
+#     committing them would make the repository 30 MB heavier for no
+#     reason, and it would make it IMPOSSIBLE to update them without a
+#     history rewrite.
+#
+#   - the models are the artefacts of the training: they are large, they
+#     have a licence of their own, and they change with every training.
+#
+#   - the secrets: a file of passwords has no reason to be in a
+#     repository, EVER.
+# ---------------------------------------------------------------------
+
+# ---------------------------------------------------------------------
+# the build trees.
+# ---------------------------------------------------------------------
+build/
+build_*/
+cmake-build-*/
+out/
+install/
+_deps/
+
+# the artefacts of the build.
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.lib
+*.exe
+*.gch
+*.pch
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# ---------------------------------------------------------------------
+# the binaries of the vendor (the target board, not this repository).
+# ---------------------------------------------------------------------
+#
+# the HEADERS of the vendor ARE tracked: they are the api of the media
+# sdk and of the onnxruntime that the sdk compiles against, and they
+# carry the fixes of the sdk (the guard of the MIN macro of the mpp, for
+# instance).  a build without them is impossible.
+#
+# the BINARIES are not tracked: they are riscv64 ELF files of the target
+# board, and they are provisioned by the deployment.  the cmake looks for
+# them and gives an explicit message when they are missing.
+# ---------------------------------------------------------------------
+vendor/spacemit-ort/lib/*.so*
+vendor/spacemit-ort/lib/*.a
+vendor/spacemit-mpp/lib/*.so*
+vendor/spacemit-mpp/lib/plugins/*.so*
+vendor/spine-tcm/lib/*.so*
+vendor/spacemit-ort/lib/libonnxruntime.so
+
+# ---------------------------------------------------------------------
+# the ONE exception: the llama.cpp runtime of the text decoder.
+# ---------------------------------------------------------------------
+#
+# WHY IT IS TRACKED WHILE THE OTHERS ARE NOT:
+#
+#   the media sdk, the onnxruntime and the spine can be replaced by another
+#   build of the board without changing an api that the sdk codes against.
+#   the text decoder is different: the sdk calls llama.h, and the ABI of
+#   llama.cpp changes with the build.  a clone that got the headers but not
+#   the matching libllama.so could compile and then fail at the load, or
+#   worse: link against the llama.cpp of the SYSTEM, which is another build.
+#   the CMake already refuses the system one for that reason.
+#
+#   so the headers AND the libraries they were built with travel together,
+#   and a clone of this repository can build the sdk with no deployment
+#   step for llama.cpp at all.
+#
+# WHAT IS TRACKED: libllama, libggml, libggml-cpu, libggml-base (and the
+# symlinks of their sonames).  Those are the four that libllama.so needs
+# (readelf -d).  WHAT IS NOT: the command line tools (bin/), the server, the
+# quantizer and libmtmd: the sdk uses none of them.
+#
+# the size is the price: ~5.5 MB.  a history rewrite is the price of
+# updating them, and that is why the README of the vendor directory records
+# the version (VERSION_NUMBER) next to the libraries.
+!vendor/spacemit-llama.cpp/lib/libllama.so
+!vendor/spacemit-llama.cpp/lib/libllama.so.0
+!vendor/spacemit-llama.cpp/lib/libllama.so.0.0.10046
+!vendor/spacemit-llama.cpp/lib/libggml.so
+!vendor/spacemit-llama.cpp/lib/libggml.so.0
+!vendor/spacemit-llama.cpp/lib/libggml.so.0.16.0
+!vendor/spacemit-llama.cpp/lib/libggml-base.so
+!vendor/spacemit-llama.cpp/lib/libggml-base.so.0
+!vendor/spacemit-llama.cpp/lib/libggml-base.so.0.16.0
+!vendor/spacemit-llama.cpp/lib/libggml-cpu.so
+!vendor/spacemit-llama.cpp/lib/libggml-cpu.so.0
+!vendor/spacemit-llama.cpp/lib/libggml-cpu.so.0.16.0
+
+# and the rest of the llama build stays out: the tools, the server and the
+# libraries that the sdk does not load.
+vendor/spacemit-llama.cpp/bin/
+vendor/spacemit-llama.cpp/lib/libllama-common.so*
+vendor/spacemit-llama.cpp/lib/libllama-server-impl.so*
+vendor/spacemit-llama.cpp/lib/libllama-*-impl.so*
+vendor/spacemit-llama.cpp/lib/libmtmd.so*
+
+# the framework of the tests (vendor/googletest) IS tracked: it is
+# trimmed to what the sdk uses, and the build must work OFFLINE (the
+# board runner has no network, and github is not always reachable).
+#
+# the parts of the upstream tree that the sdk does NOT use (the docs, the
+# samples, the tests of gtest itself, the metadata of github) are left on
+# disk when the tree is trimmed by hand, and they are ignored here rather
+# than deleted: they are the upstream files, and nothing builds them.
+vendor/googletest/.github/
+vendor/googletest/.clang-format
+vendor/googletest/.gitignore
+vendor/googletest/CONTRIBUTING.md
+vendor/googletest/CONTRIBUTORS
+vendor/googletest/README.md
+vendor/googletest/googletest/README.md
+vendor/googletest/googletest/docs/
+vendor/googletest/googletest/samples/
+vendor/googletest/googletest/test/
+
+
+# ---------------------------------------------------------------------
+# the models (the artefacts of the training).
+# ---------------------------------------------------------------------
+#
+# the WEIGHTS are never in the repository: they are large, they have
+# their own licence, and they come from the SpacemiT model zoo (see
+# models/README.md and scripts/fetch_models.sh).
+#
+# what IS in the tree is the manifest, the README, and the small TEXT
+# assets that make an example runnable without any download: the labels
+# of COCO and of ImageNet, and the vocabulary of the CLIP tokenizer.  the
+# vocabulary is the one file of the embedding example that the zoo does
+# not publish on its own: without it the tokenizer cannot start.
+#
+# the tree MIRRORS the model zoo (model_zoo/vision/..., model_zoo/embed/,
+# model_zoo/vlm/), so a path in the tree reads like a path in the archive.
+models/*
+!models/README.md
+!models/models.json
+!models/model_zoo/
+models/model_zoo/*
+!models/model_zoo/vision/
+models/model_zoo/vision/*
+!models/model_zoo/vision/yolov8/
+models/model_zoo/vision/yolov8/*
+!models/model_zoo/vision/yolov8/coco.names
+!models/model_zoo/vision/resnet/
+models/model_zoo/vision/resnet/*
+!models/model_zoo/vision/resnet/imagenet_classes.txt
+!models/model_zoo/embed/
+models/model_zoo/embed/*
+!models/model_zoo/embed/vocab.txt
+# the tarballs that fetch_models.sh caches while it unpacks a group.
+models/.cache/
+*.onnx
+*.ort
+*.param
+*.bin
+*.tflite
+*.mnn
+*.gguf
+
+# ---------------------------------------------------------------------
+# the logs and the runtime files.
+# ---------------------------------------------------------------------
+log/
+logs/
+*.log
+*.pid
+*.sock
+
+# the core dumps of the board (they are the diagnosis of the crashes of
+# the vendor runtime).
+#
+# the pattern is ANCHORED at the root: a bare "core" would also match the
+# directory "src/core" of the sdk, and the whole engine would be left out
+# of the repository.
+/core
+/core.*
+/vcore.*
+
+# ---------------------------------------------------------------------
+# the secrets.
+# ---------------------------------------------------------------------
+*.pem
+*.key
+.env
+.env.*
+secrets/
+credentials/
+*.password
+*.passwd
+
+# ---------------------------------------------------------------------
+# the editors and the tools.
+# ---------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.cache/
+compile_commands.json
+.clangd/
+
+# ---------------------------------------------------------------------
+# the python.
+# ---------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+
+# ---------------------------------------------------------------------
+# the temporary files.
+# ---------------------------------------------------------------------
+*.tmp
+*.bak
+*~
+.DS_Store
+Thumbs.db
+# the lock file that libreoffice leaves next to a document that is open.
+# it was committed once by accident (docs/diagrams/.~*.pptx): it is the
+# pid of an editor session, not a part of the diagram.
+.~*

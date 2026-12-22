@@ -1,0 +1,580 @@
+# =====================================================================
+# the continuous integration of the video pipe sdk.
+# =====================================================================
+#
+# WHY THERE ARE TWO TRACKS:
+#
+# the sdk runs on the board of spacemit (a riscv64 machine with a media
+# sdk and an npu).  the board is the ONLY place where the real pipeline
+# can be proven, but the board is a machine of the lab: it is often off,
+# it is used by other people, and a riscv64 machine cannot run the
+# sanitizers (there is no asan runtime for the toolchain of the board).
+#
+# so the ci has TWO tracks:
+#
+#   THE FAST TRACK (x86_64, on every push):
+#
+#     THIS TRACK IS NOT A PRODUCT.  the sdk builds for riscv64 only:
+#     the media sdk and the npu provider cannot be linked into an x86
+#     library.  these three jobs build the PURE LOGIC part of the sdk
+#     with -DVPSDK_ALLOW_NON_RISCV64=ON (which forces the media sdk and
+#     the onnxruntime off), and they are a LINT of the sources, not a
+#     build of the product.  the product is built by the slow track.
+#
+#     build       the sdk builds with ZERO warning.  the zero warning
+#                 gate is the gate that keeps the -w of the old cmake
+#                 away: a warning is a defect that a reviewer does not
+#                 see.
+#     unit        the unit tests pass: the pure logic of the sdk (the
+#                 nal units, the rtsp, the tracker, the tensor, the
+#                 utilities, the synchronisation, the contract of the
+#                 public api).
+#     sanitizer   the unit tests pass under the address sanitizer and
+#                 the undefined behaviour sanitizer: the memory errors
+#                 and the undefined behaviours are caught BEFORE the
+#                 board, not on the board.  THIS IS THE ONLY PLACE
+#                 WHERE THE SANITIZERS CAN RUN.
+#   THE SLOW TRACK (riscv64, on the board):
+#
+#     board       the examples run on the board, on the self hosted
+#                 runner: the real hardware, the real cameras, the real
+#                 npu, the real dma.  this is the only job that proves
+#                 that the product works.
+#
+# WHY THE TRACKS ARE NOT MERGED:
+#
+#   - the board is ONE machine of the lab.  it is off most of the time.
+#     if the compilation depended on it, a pull request could not be
+#     checked for days.
+#   - the sanitizers do not exist for riscv64: the toolchain of the
+#     board has no asan runtime, and asan would take the dma memory
+#     (the cma) away from the mpp, which would break the decoder in a
+#     way that is very hard to diagnose.
+#   - the two tracks compile DIFFERENT code: the x86 lint compiles the
+#     pure logic of the sdk (the media sdk and the onnxruntime are
+#     compiled out), and the board compiles EVERYTHING, including the
+#     hardware.  the code that the x86 lint leaves out is ONLY checked
+#     on the board.
+#
+# the jobs are INDEPENDENT: a failure of one does not hide the others,
+# and the report of the run says which promise was broken.
+# =====================================================================
+
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  workflow_dispatch:
+
+# the concurrency of the runs: a new push on the same branch cancels the
+# run that is still going, and the resources of the runner are not wasted
+# on a result that nobody will read.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # the version of the framework of the tests: it is pinned so that the
+  # build of the ci is reproducible.
+  GTEST_VERSION: v1.15.2
+
+jobs:
+  # =====================================================================
+  # 1. the build, with the gate of the zero warning.
+  # =====================================================================
+  build:
+    name: build (host, zero warning)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: the sources
+        uses: actions/checkout@v4
+
+      - name: the dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libopencv-dev \
+            pkg-config
+
+      # the framework of the tests is vendored in the tree
+      # (vendor/googletest): there is NO step that fetches it, because
+      # the build must work OFFLINE (the board runner has no network,
+      # and github is not always reachable).
+
+      - name: the configuration
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVPSDK_ALLOW_NON_RISCV64=ON \
+            -DVPSDK_WITH_MPP=OFF \
+            -DVPSDK_WITH_FFMPEG=OFF \
+            -DVPSDK_WITH_ONNXRUNTIME=OFF \
+            -DVPSDK_BUILD_EXAMPLES=ON \
+            -DVPSDK_BUILD_TESTS=ON
+
+      - name: the build
+        run: |
+          set -o pipefail
+          cmake --build build -j$(nproc) 2>&1 | tee build.log
+
+      # -------------------------------------------------------------------
+      # THE GATE OF THE ZERO WARNING.
+      # -------------------------------------------------------------------
+      #
+      # the build of the sdk is done with -Wall -Wextra, and the gate
+      # FAILS when a warning is printed.
+      #
+      # the gate looks at the log and NOT at the exit code of the build:
+      # a warning does not fail a build by itself, and a gate that only
+      # looked at the exit code would let the warnings through.
+      # -------------------------------------------------------------------
+      - name: the gate of the zero warning
+        run: |
+          echo "the warnings of the build:"
+          grep -nE "warning:" build.log || echo "  (none)"
+
+          COUNT=$(grep -cE "warning:" build.log || true)
+          if [ "$COUNT" -ne 0 ]; then
+            echo ""
+            echo "::error::the build printed $COUNT warning(s): the sdk must build with ZERO warning"
+            echo ""
+            echo "the warnings must be FIXED, and not suppressed:"
+            echo "  - the -w of the cmake is forbidden,"
+            echo "  - the -Wno-xxx of a specific warning is forbidden."
+            exit 1
+          fi
+          echo "the build printed ZERO warning."
+
+      # -------------------------------------------------------------------
+      # THE GATE OF THE SUPPRESSION (the escape hatch).
+      # -------------------------------------------------------------------
+      #
+      # the gate above looks at the WARNINGS.  but a warning can also be
+      # REMOVED instead of being fixed: the -w of the cmake, or a
+      # -Wno-xxx of a specific warning.
+      #
+      # that is an ESCAPE HATCH: it makes the gate green while the
+      # defect is still there, and it is exactly what the gate is meant
+      # to prevent.  the gate therefore ALSO checks that the suppression
+      # is not there.
+      #
+      # the check is on the SOURCE and not only on the log: a -Wno-xxx
+      # that is added to a file that is not compiled by this build would
+      # not show up in the log, and it would silently disable the gate
+      # for the next build.
+      # -------------------------------------------------------------------
+      - name: the gate of the suppression
+        run: |
+          echo "the suppression of the warnings:"
+          # the -w and the -Wno-* are looked for in the cmake and in the
+          # sources.  the comments of the sdk MENTION them (the comments
+          # explain that they are forbidden), so the lines that are
+          # commented out are ignored.
+          FOUND=$(grep -rnE --include='CMakeLists.txt' --include='*.cmake' \
+            --include='*.cpp' --include='*.h' \
+            '(^|[^A-Za-z0-9_])(-w|-Wno-)' . \
+            | grep -vE '^\s*[^:]+:[0-9]+:\s*(//|\*|/\*)' \
+            | grep -v '^\./vendor/' \
+            || true)
+
+          if [ -n "$FOUND" ]; then
+            echo ""
+            echo "::error::the suppression of the warnings is forbidden:"
+            echo "$FOUND"
+            echo ""
+            echo "a warning must be FIXED at its root, and not silenced:"
+            echo "  - the -w of the cmake is forbidden,"
+            echo "  - the -Wno-xxx of a specific warning is forbidden."
+            exit 1
+          fi
+          echo "no warning is suppressed."
+
+      # -------------------------------------------------------------------
+      # the VERSION IS NOT ALLOWED TO DRIFT.
+      # -------------------------------------------------------------------
+      #
+      # WHY THIS GATE EXISTS:
+      #
+      # the version of the sdk lives in THREE places (the header of the
+      # version, the project() of the cmake, and the changelog), and they
+      # are maintained BY HAND.  they DID drift: four tags were published
+      # (v1.0.0 ... v1.0.3) while the header and the cmake still said
+      # 1.0.0, and the changelog had no entry for the three releases.
+      #
+      # the consequences were real:
+      #   - a third party that printed the version could not tell the
+      #     builds apart (every build said "1.0.0"),
+      #   - find_package(vpsdk 1.0.3) FAILED, because the version of the
+      #     package comes from project(),
+      #   - the changelog of the published releases was missing.
+      #
+      # THIS GATE MAKES THE DRIFT IMPOSSIBLE TO PUBLISH:
+      #
+      #   - the version of the header must be the version of the cmake,
+      #   - and the tag of the git must be the version of the cmake.
+      #
+      # the check of the tag only applies to a build of a TAG: a build of
+      # a branch (a pull request) has no tag, and it is not an error.
+      # -------------------------------------------------------------------
+      - name: the version is consistent
+        run: |
+          set -o pipefail
+
+          CMAKE_VERSION=$(grep -oP 'project\(video_pipe_sdk VERSION \K[0-9.]+' CMakeLists.txt)
+          HEADER_VERSION=$(grep -oP '#define VPSDK_VERSION_STRING "\K[0-9.]+' include/vpsdk/vpsdk_version.h)
+          echo "the version of the cmake:    $CMAKE_VERSION"
+          echo "the version of the header:   $HEADER_VERSION"
+
+          if [ "$CMAKE_VERSION" != "$HEADER_VERSION" ]; then
+            echo "::error::the version of the header ($HEADER_VERSION) and the version of the cmake ($CMAKE_VERSION) differ."
+            exit 1
+          fi
+
+          # the patch of the header must agree with the string of the header.
+          MAJOR=$(grep -oP '#define VPSDK_VERSION_MAJOR \K[0-9]+' include/vpsdk/vpsdk_version.h)
+          MINOR=$(grep -oP '#define VPSDK_VERSION_MINOR \K[0-9]+' include/vpsdk/vpsdk_version.h)
+          PATCH=$(grep -oP '#define VPSDK_VERSION_PATCH \K[0-9]+' include/vpsdk/vpsdk_version.h)
+          if [ "$MAJOR.$MINOR.$PATCH" != "$HEADER_VERSION" ]; then
+            echo "::error::the numbers of the header ($MAJOR.$MINOR.$PATCH) and its string ($HEADER_VERSION) differ."
+            exit 1
+          fi
+
+          # the tag of the git, when there is one.
+          TAG=$(git describe --tags --exact-match 2>/dev/null || true)
+          if [ -n "$TAG" ]; then
+            TAG_VERSION="${TAG#v}"
+            echo "the version of the tag:       $TAG_VERSION"
+            if [ "$TAG_VERSION" != "$CMAKE_VERSION" ]; then
+              echo "::error::the tag ($TAG) and the version of the cmake ($CMAKE_VERSION) differ."
+              exit 1
+            fi
+          else
+            echo "the build is not of a tag: the check of the tag is skipped."
+          fi
+
+          # the changelog must have an entry for the version.
+          if ! grep -q "^## \[$CMAKE_VERSION\]" CHANGELOG.md; then
+            echo "::error::the changelog has no entry for $CMAKE_VERSION."
+            exit 1
+          fi
+
+          echo "the version is consistent."
+
+  # =====================================================================
+  # 2. the unit tests.
+  # =====================================================================
+  unit:
+    name: unit tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    needs: build
+
+    steps:
+      - name: the sources
+        uses: actions/checkout@v4
+
+      - name: the dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libopencv-dev \
+            pkg-config
+
+      # the framework of the tests is vendored in the tree
+      # (vendor/googletest): there is NO step that fetches it, because
+      # the build must work OFFLINE (the board runner has no network,
+      # and github is not always reachable).
+
+      - name: the configuration
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVPSDK_ALLOW_NON_RISCV64=ON \
+            -DVPSDK_WITH_MPP=OFF \
+            -DVPSDK_WITH_FFMPEG=OFF \
+            -DVPSDK_WITH_ONNXRUNTIME=OFF \
+            -DVPSDK_BUILD_EXAMPLES=ON \
+            -DVPSDK_BUILD_TESTS=ON
+
+      - name: the build
+        run: cmake --build build -j$(nproc)
+
+      # -------------------------------------------------------------------
+      # THE TESTS.
+      # -------------------------------------------------------------------
+      #
+      # the test is run ONCE: the old version ran it twice, the second
+      # time with a "|| true" that made it impossible to fail, and with
+      # the EXACT SAME output.  it doubled the time of the job for
+      # nothing.
+      # -------------------------------------------------------------------
+      - name: the tests
+        run: |
+          cd build
+          ctest --output-on-failure --no-tests=error
+
+  # =====================================================================
+  # 3. the sanitizers.
+  # =====================================================================
+  #
+  # THIS IS THE ONLY PLACE WHERE THE SANITIZERS CAN RUN.
+  #
+  # the toolchain of the board has no asan runtime for riscv64, and the
+  # sanitizer would take the cma (the memory of the dma buffers) away
+  # from the mpp, which would break the decoder in a way that is very
+  # hard to diagnose.
+  # =====================================================================
+  sanitizer:
+    name: sanitizers (asan + ubsan)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    needs: build
+
+    steps:
+      - name: the sources
+        uses: actions/checkout@v4
+
+      - name: the dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libopencv-dev \
+            pkg-config
+
+      # the framework of the tests is vendored in the tree
+      # (vendor/googletest): there is NO step that fetches it, because
+      # the build must work OFFLINE (the board runner has no network,
+      # and github is not always reachable).
+
+      # -------------------------------------------------------------------
+      # THE BUILD WITH THE SANITIZERS.
+      # -------------------------------------------------------------------
+      #
+      # the sanitizers are ON, and the optimisation is OFF: the optimizer
+      # hides the undefined behaviours and the out of bound accesses, and
+      # the sanitizers need the frames of the debug information.
+      #
+      # the detection of the leaks is ON as well: a leak of the pipeline
+      # is a leak of the dma memory of the board, and the board does not
+      # have a lot of it.
+      # -------------------------------------------------------------------
+      - name: the configuration
+        run: |
+          cmake -S . -B build-asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DVPSDK_WITH_SANITIZERS=ON \
+            -DVPSDK_ALLOW_NON_RISCV64=ON \
+            -DVPSDK_WITH_MPP=OFF \
+            -DVPSDK_WITH_FFMPEG=OFF \
+            -DVPSDK_WITH_ONNXRUNTIME=OFF \
+            -DVPSDK_BUILD_EXAMPLES=ON \
+            -DVPSDK_BUILD_TESTS=ON
+
+      - name: the build
+        run: cmake --build build-asan -j$(nproc)
+
+      # -------------------------------------------------------------------
+      # THE TESTS UNDER THE SANITIZERS.
+      # -------------------------------------------------------------------
+      #
+      # the options of the runtimes are the STRICT ones:
+      #
+      #   - detect_leaks=1       the leaks are errors,
+      #   - abort_on_error=1     the first error stops the run, so that
+      #                           the report is the FIRST defect and not
+      #                           the cascade that follows it,
+      #   - halt_on_error=1      the undefined behaviours stop the run,
+      #   - print_stacktrace=1   the report says WHERE the defect is.
+      # -------------------------------------------------------------------
+      - name: the tests under the sanitizers
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1:print_stacktrace=1"
+          UBSAN_OPTIONS: "halt_on_error=1:abort_on_error=1:print_stacktrace=1"
+        run: |
+          cd build-asan
+          ctest --output-on-failure --no-tests=error
+
+  # =====================================================================
+  # 4. the board.
+  # =====================================================================
+  #
+  # the job runs on the SELF HOSTED RUNNER of the board: the hardware,
+  # the cameras and the npu are the only way to prove that the pipeline
+  # works on the product.
+  #
+  # THE DEPLOYMENT IS AN EXPLICIT STEP.
+  #
+  # the binaries of the vendor (the mpp, the onnxruntime, the memory
+  # manager) and the models are NOT in the repository: they are riscv64
+  # binaries of the target, and they are the artefacts of the
+  # deployment.  the old version of this job only did a checkout, and
+  # the configuration of cmake FAILED (the media sdk is mandatory), and
+  # the failure was SILENT (continue-on-error), so the job looked green
+  # while it had proven nothing at all.
+  #
+  # the job is allowed to fail when the runner is not there: the runner
+  # is a machine of the lab, and it is often off.  the job is skipped
+  # with a message, and the other jobs still hold the gate.
+  # =====================================================================
+  board:
+    name: board regression
+    runs-on: [self-hosted, board]
+    timeout-minutes: 90
+    needs: build
+    # the runner of the lab is often off: the job must not break the
+    # build of the pull request because of it.
+    continue-on-error: true
+
+    steps:
+      - name: the sources
+        uses: actions/checkout@v4
+
+      # -------------------------------------------------------------------
+      # THE DEPLOYMENT.
+      # -------------------------------------------------------------------
+      #
+      # the artefacts of the board are taken from the deployment of the
+      # board itself (they are already there: the board runs the sdk
+      # from ~/video_pipe_sdk).  the tree of the checkout is overlaid on
+      # the tree of the deployment, so that the sources are the ones of
+      # the pull request and the binaries are the ones of the board.
+      #
+      # when the artefacts are not there, the job is SKIPPED with a
+      # message: it is a machine that is not ready, and it is not a
+      # defect of the pull request.
+      # -------------------------------------------------------------------
+      - name: the deployment of the artefacts of the board
+        run: |
+          set -u
+          DEPLOY="${VPSDK_BOARD_DEPLOY_DIR:-$HOME/video_pipe_sdk}"
+
+          if [ ! -d "$DEPLOY/vendor/spacemit-mpp/lib" ]; then
+            echo "::notice::the artefacts of the board are not in $DEPLOY: the board job is skipped"
+            echo "BOARD_SKIPPED=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          echo "BOARD_SKIPPED=0" >> "$GITHUB_ENV"
+          echo "the artefacts of the board: $DEPLOY"
+
+          # the binaries of the vendor.
+          mkdir -p vendor/spacemit-mpp/lib vendor/spacemit-ort/lib vendor/spine-tcm/lib
+          cp -a "$DEPLOY"/vendor/spacemit-mpp/lib/*.so* \
+                  vendor/spacemit-mpp/lib/ 2>/dev/null || true
+          mkdir -p vendor/spacemit-mpp/lib/plugins
+          cp -a "$DEPLOY"/vendor/spacemit-mpp/lib/plugins/*.so* \
+                  vendor/spacemit-mpp/lib/plugins/ 2>/dev/null || true
+          cp -a "$DEPLOY"/vendor/spacemit-ort/lib/*.so* \
+                  vendor/spacemit-ort/lib/ 2>/dev/null || true
+          cp -a "$DEPLOY"/vendor/spine-tcm/lib/*.so* \
+                  vendor/spine-tcm/lib/ 2>/dev/null || true
+
+          # the models of the regression: the tree of the deployment
+          # mirrors the model zoo (models/model_zoo/vision/..., embed/,
+          # vlm/), and the regression reads the paths of the manifest, so
+          # the layout is preserved here too: a flat copy would put the
+          # weights where no example looks for them.
+          mkdir -p models
+          if [ -d "$DEPLOY/models/model_zoo" ]; then
+            cp -a "$DEPLOY"/models/model_zoo models/ 2>/dev/null || true
+          fi
+
+          echo "the deployment is done:"
+          ls -la vendor/spacemit-mpp/lib/ | head -5
+          ls -la models/ | head -5
+
+      # -------------------------------------------------------------------
+      # THE TOOLCHAIN.
+      # -------------------------------------------------------------------
+      - name: the toolchain of the board
+        if: env.BOARD_SKIPPED == '0'
+        run: |
+          # the runner of the board is a riscv64 machine with the sdk of
+          # the toolchain installed.
+          if ! command -v riscv64-linux-gnu-g++ >/dev/null 2>&1 && \
+             ! command -v g++ >/dev/null 2>&1; then
+            echo "::notice::there is no compiler on this runner: the board job is skipped"
+            echo "BOARD_SKIPPED=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "the compiler:"
+          (command -v riscv64-linux-gnu-g++ && riscv64-linux-gnu-g++ --version | head -1) || \
+          (command -v g++ && g++ --version | head -1)
+          uname -m
+
+      # -------------------------------------------------------------------
+      # THE CONFIGURATION.
+      # -------------------------------------------------------------------
+      - name: the configuration
+        if: env.BOARD_SKIPPED == '0'
+        run: |
+          source scripts/vpsdk_env.sh
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVPSDK_WITH_MPP=ON \
+            -DVPSDK_BUILD_EXAMPLES=ON \
+            -DVPSDK_BUILD_TESTS=OFF
+
+      # -------------------------------------------------------------------
+      # THE BUILD, WITH THE GATE OF THE ZERO WARNING.
+      # -------------------------------------------------------------------
+      #
+      # the build is done ONCE, and its output is CAPTURED.  the old
+      # version built twice (the second time with --clean-first and -j1),
+      # and the first build was not captured at all: the gate only saw
+      # the second one.
+      # -------------------------------------------------------------------
+      - name: the build and the gate of the zero warning
+        if: env.BOARD_SKIPPED == '0'
+        run: |
+          source scripts/vpsdk_env.sh
+          set -o pipefail
+          cmake --build build -j$(nproc) 2>&1 | tee build.log
+
+          COUNT=$(grep -cE "warning:" build.log || true)
+          if [ "$COUNT" -ne 0 ]; then
+            echo ""
+            echo "::error::the build of the board printed $COUNT warning(s)"
+            grep -nE "warning:" build.log || true
+            exit 1
+          fi
+          echo "the build of the board printed ZERO warning."
+
+      # -------------------------------------------------------------------
+      # THE REGRESSION OF THE EXAMPLES.
+      # -------------------------------------------------------------------
+      - name: the regression of the examples
+        if: env.BOARD_SKIPPED == '0'
+        run: |
+          source scripts/vpsdk_env.sh
+          bash scripts/run_examples_regression.sh 15
+
+      # -------------------------------------------------------------------
+      # THE REPORT OF THE BOARD.
+      # -------------------------------------------------------------------
+      #
+      # the job is allowed to fail (the board is often off), but the fact
+      # that it did NOT run must be VISIBLE: a green check that proves
+      # nothing is worse than a red one.
+      # -------------------------------------------------------------------
+      - name: the report of the board
+        if: always()
+        run: |
+          if [ "${BOARD_SKIPPED:-1}" == "1" ]; then
+            echo "::warning::the board job was SKIPPED: the board was not ready, and NOTHING was proven on the hardware"
+          elif [ "${{ job.status }}" != "success" ]; then
+            echo "::error::the board job FAILED: the regression on the hardware did not pass"
+          else
+            echo "the board job passed: the regression on the hardware is good."
+          fi

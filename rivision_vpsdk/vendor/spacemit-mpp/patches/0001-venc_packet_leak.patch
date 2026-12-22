@@ -1,0 +1,97 @@
+--- a/mpi/venc/venc_api.c	2026-11-23 16:36:39.858780650 +0800
++++ b/mpi/venc/venc_api.c	2026-11-23 16:36:39.865942844 +0800
+@@ -240,6 +240,31 @@
+  *        a copy to bound sinks via SYS_SendStream, then enqueues the same
+  *        packet for VENC_GetStream; VENC_ReleaseStream returns the buffer.
+  */
++/*
++ * THE DESTRUCTION OF A PACKET OF THE ENCODER.
++ *
++ * WHY THIS HELPER EXISTS:
++ *
++ * PACKET_Create() allocates the STRUCT of the packet, and PACKET_Alloc()
++ * allocates its DATA.  PACKET_Free() gives the DATA back, but it does
++ * NOT give the STRUCT back: that is the work of PACKET_Destory().
++ *
++ * the task thread of the encoder creates one packet per encoded frame,
++ * and it used to call PACKET_Free() alone: the struct of the packet was
++ * leaked once per frame (80 bytes per frame, about 12 kB per second
++ * with five streams at 30 fps, about 43 MB in nine minutes).
++ *
++ * this helper gives BOTH back, and it is used on every path that
++ * abandons a packet.
++ */
++static void venc_destroy_packet(MppPacket *pPacket) {
++    if (!pPacket)
++        return;
++
++    PACKET_Free(pPacket);
++    PACKET_Destory(pPacket);
++}
++
+ static void *venc_task_thread(void *arg) {
+     VencChnCtx *pChn = (VencChnCtx *)arg;
+     S32 s32ChnId = pChn->s32ChnId;
+@@ -265,7 +290,7 @@
+         if (allocSize <= 0)
+             allocSize = 1280 * 720;
+         if (PACKET_Alloc(pPacket, allocSize) != MPP_OK) {
+-            PACKET_Free(pPacket);
++            venc_destroy_packet(pPacket);
+             usleep(1000);
+             continue;
+         }
+@@ -273,7 +298,7 @@
+         MppData *pSrcData = PACKET_GetBaseData(pPacket);
+         S32 ret = venc_ctx_request_output_stream(pChn->pOldCtx, pSrcData);
+         if (ret != MPP_OK) {
+-            PACKET_Free(pPacket);
++            venc_destroy_packet(pPacket);
+             usleep(5000); /* no stream available, sleep 10ms */
+             continue;
+         }
+@@ -306,7 +331,7 @@
+              * Return the CAPTURE buffer to the encoder immediately
+              * so it can keep producing output. */
+             venc_ctx_return_output_stream(pChn->pOldCtx, pSrcData);
+-            PACKET_Free(pPacket);
++            venc_destroy_packet(pPacket);
+             continue;
+         }
+ 
+@@ -322,7 +347,7 @@
+             pthread_mutex_unlock(&pChn->queueLock);
+             /* Clean up packet before exit */
+             venc_ctx_return_output_stream(pChn->pOldCtx, pSrcData);
+-            PACKET_Free(pPacket);
++            venc_destroy_packet(pPacket);
+             break;
+         }
+         pChn->astStreamQueue[pChn->u32QueueTail] = stStream;
+@@ -347,7 +372,7 @@
+         if (pPacket) {
+             MppData *pData = PACKET_GetBaseData(pPacket);
+             venc_ctx_return_output_stream(pChn->pOldCtx, pData);
+-            PACKET_Free(pPacket);
++            venc_destroy_packet(pPacket);
+         }
+     }
+     pthread_cond_broadcast(&pChn->queueNotEmpty);
+@@ -916,7 +941,7 @@
+             MppPacket *pPacket = (MppPacket *)pstStream->ulPrivate;
+             if (pChn->bUsed && pPacket) {
+                 venc_ctx_return_output_stream(pChn->pOldCtx, PACKET_GetBaseData(pPacket));
+-                PACKET_Free(pPacket);
++                venc_destroy_packet(pPacket);
+             }
+         }
+         pstStream->ulPrivate = 0;
+@@ -946,7 +971,7 @@
+     if (pPacket) {
+         MppData *pSrcData = PACKET_GetBaseData(pPacket);
+         venc_ctx_return_output_stream(pChn->pOldCtx, pSrcData);
+-        PACKET_Free(pPacket);
++        venc_destroy_packet(pPacket);
+     }
+ 
+     pthread_mutex_unlock(&pChn->lock);

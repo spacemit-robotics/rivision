@@ -1,0 +1,90 @@
+@PACKAGE_INIT@
+
+# ---------------------------------------------------------------------
+# vpsdk-config.cmake
+# ---------------------------------------------------------------------
+#
+# the package of the sdk: it is found with find_package(), and it brings
+# the target vpsdk::vpsdk with it.
+#
+#   find_package(vpsdk REQUIRED)
+#   target_link_libraries(my_app PRIVATE vpsdk::vpsdk)
+#
+# WHY THE DEPENDENCIES ARE DECLARED HERE:
+#
+# the sdk links against the media sdk of spacemit, against the
+# onnxruntime and against the npu provider.  they are STATICALLY known
+# to the sdk, but they are DYNAMICALLY loaded by the process: the
+# application that links against the installed sdk must find the SAME
+# ones, and not the ones of the system.
+#
+# the RUNPATH of the installed library already holds their directories.
+# the IMPORTED properties below repeat them, so that a build that links
+# the static part of the dependencies gets them too.
+# ---------------------------------------------------------------------
+
+include(CMakeFindDependencyMacro)
+
+# the media sdk: it is MANDATORY (the hardware decoder and the hardware
+# encoder of the board).
+if(NOT TARGET vpsdk::vpsdk_mpp)
+    add_library(vpsdk::vpsdk_mpp SHARED IMPORTED)
+    set_target_properties(vpsdk::vpsdk_mpp PROPERTIES
+        IMPORTED_LOCATION "@VPSDK_MPP_LIBRARY_DIR@/libmpp.so"
+        INTERFACE_INCLUDE_DIRECTORIES "@VPSDK_MPP_LIBRARY_DIR@/../include")
+endif()
+
+# the onnxruntime of spacemit.
+if(NOT TARGET vpsdk::vpsdk_onnxruntime)
+    add_library(vpsdk::vpsdk_onnxruntime SHARED IMPORTED)
+    set_target_properties(vpsdk::vpsdk_onnxruntime PROPERTIES
+        IMPORTED_LOCATION "@VPSDK_ORT_LIBRARY_DIR@/libonnxruntime.so"
+        INTERFACE_INCLUDE_DIRECTORIES "@VPSDK_ORT_LIBRARY_DIR@/../include")
+endif()
+
+# the opencv: the modules of the framework are core, imgproc and
+# videoio.  the gui module is EXCLUDED on purpose: the boards have no
+# display, and the gui module would drag the gtk of the system in.
+#
+# the linkage is PRIVATE in the sdk (the opencv types do not appear in
+# the public headers), but the shared library of the sdk holds the
+# undefined symbols of the opencv: the application that links against
+# it needs the opencv at the LINK time.
+#
+# it is therefore added to the INTERFACE of the imported target: the
+# linker of the application resolves the symbols of the opencv.
+if(NOT TARGET vpsdk::vpsdk_opencv)
+    find_package(OpenCV REQUIRED COMPONENTS core imgproc videoio)
+    add_library(vpsdk::vpsdk_opencv INTERFACE IMPORTED)
+    set_target_properties(vpsdk::vpsdk_opencv PROPERTIES
+        INTERFACE_LINK_LIBRARIES opencv_core;opencv_imgproc;opencv_videoio)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/vpsdk-targets.cmake")
+
+# ---------------------------------------------------------------------
+# the OPENCV, added to the INTERFACE of the target of the sdk.
+# ---------------------------------------------------------------------
+#
+# the sdk links against the opencv in a PRIVATE way, and the exported
+# target therefore does not carry it.  the application that links against
+# the sdk needs it anyway: the shared library of the sdk holds the
+# undefined symbols of the opencv, and the linker of the application must
+# resolve them.
+#
+# the modules are core, imgproc and videoio.  the gui module is EXCLUDED:
+# the boards have no display.
+if(TARGET vpsdk::vpsdk)
+    set_property(TARGET vpsdk::vpsdk APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES vpsdk::vpsdk_opencv)
+endif()
+
+# ---------------------------------------------------------------------
+# the VARIABLES that the third party may want to know.
+# ---------------------------------------------------------------------
+set(VPSDK_INCLUDE_DIR "@PACKAGE_VPSDK_INCLUDE_DIR@")
+set(VPSDK_VERSION "@PROJECT_VERSION@")
+set(VPSDK_MPP_LIBRARY_DIR "@PACKAGE_VPSDK_MPP_LIBRARY_DIR@")
+set(VPSDK_ORT_LIBRARY_DIR "@PACKAGE_VPSDK_ORT_LIBRARY_DIR@")
+
+check_required_components(vpsdk)

@@ -1,0 +1,18 @@
+# What goes into a RELEASE archive.
+#
+# `git archive` (and anything that builds a source tarball from it) honours
+# the `export-ignore` attribute below: the file stays in the repository, and
+# it is left out of the archive.
+#
+# THE RULE: what a CUSTOMER needs to build and use the SDK is exported; what
+# is the CONTEXT OF A CONTRIBUTOR is not.
+
+# the context of the assistants (AGENTS.md) and the CI of the upstream:
+# useful to whoever writes the code here, noise in the package of a customer.
+AGENTS.md           export-ignore
+.github/            export-ignore
+
+# the editor and the OS files.
+.vscode/            export-ignore
+.idea/              export-ignore
+.DS_Store           export-ignore

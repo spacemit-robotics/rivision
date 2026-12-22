@@ -1,0 +1,10 @@
+prefix=/home/runner/work/llama.cpp/llama.cpp/build/installed
+exec_prefix=/home/runner/work/llama.cpp/llama.cpp/build/installed
+libdir=/home/runner/work/llama.cpp/llama.cpp/build/installed/lib
+includedir=/home/runner/work/llama.cpp/llama.cpp/build/installed/include
+
+Name: llama
+Description: Port of Facebook's LLaMA model in C/C++
+Version: 0.0.10046
+Libs: -L${libdir} -lggml -lggml-base -lllama
+Cflags: -I${includedir}

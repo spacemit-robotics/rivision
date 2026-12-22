@@ -1,0 +1,180 @@
+/*
+ *------------------------------------------------------------------------------
+ * Copyright 2025-2026 SPACEMIT. All rights reserved.
+ * Use of this source code is governed by a BSD-style license
+ * that can be found in the LICENSE file.
+ *
+ * @File      :    venc_type.h
+ * @Date      :    2026-04-19
+ * @Brief     :    VENC module type definitions for MPP.
+ *------------------------------------------------------------------------------
+ */
+
+#ifndef VENC_TYPE_H
+#define VENC_TYPE_H
+
+#include "sys/type.h"
+#include "sys/sys_type.h"
+#include "sys/vb_type.h"
+
+#ifdef __cplusplus
+#if __cplusplus
+extern "C" {
+#endif
+#endif /* __cplusplus */
+
+/* ======================== Constants ======================== */
+
+#define VENC_MAX_CHN 16
+
+/* ======================== Error Codes ======================== */
+
+#define ERR_VENC_OK 0
+#define ERR_VENC_NULL_PTR (-3001)
+#define ERR_VENC_INVALID_CHN (-3002)
+#define ERR_VENC_NOT_INIT (-3003)
+#define ERR_VENC_ALREADY_INIT (-3004)
+#define ERR_VENC_BUSY (-3005)
+#define ERR_VENC_NOMEM (-3006)
+#define ERR_VENC_NOT_STARTED (-3007)
+#define ERR_VENC_NO_FRAME (-3008)
+#define ERR_VENC_NO_STREAM (-3009)
+#define ERR_VENC_TIMEOUT (-3010)
+#define ERR_VENC_EOS (-3011)
+#define ERR_VENC_NOT_SUPPORT (-3012)
+
+/*
+ * ERR_VENC_INPUT_FULL is the BACKPRESSURE of the encoder: its input queue
+ * is full, the picture was NOT queued.
+ *
+ * it is NOT an error of the encoder and NOT an error of the stream: it is
+ * the way the driver says "no input buffer right now".  the caller must
+ * drop the picture (it is late) and go on with the next one, instead of
+ * tearing the pipeline down.
+ */
+#define ERR_VENC_INPUT_FULL (-3013)
+
+/* ======================== Enums ======================== */
+
+typedef enum {
+    MPP_VENC_CMD_SET_PARAM_H264_FIXED_QP,
+    MPP_VENC_CMD_SET_PARAM_HEVC_FIXED_QP,
+    MPP_VENC_CMD_SET_PARAM_H264_CBR,
+    MPP_VENC_CMD_SET_PARAM_H264_VBR,
+    MPP_VENC_CMD_SET_PARAM_H264_CVBR,
+    MPP_VENC_CMD_SET_PARAM_HEVC_CBR,
+    MPP_VENC_CMD_SET_PARAM_HEVC_VBR,
+    MPP_VENC_CMD_SET_PARAM_HEVC_CVBR,
+    MPP_VENC_CMD_SET_CBR_RATE_CONTROL_PARAM,
+    MPP_VENC_CMD_SET_VBR_RATE_CONTROL_PARAM,
+    MPP_VENC_CMD_SET_CVBR_RATE_CONTROL_PARAM,
+    MPP_VENC_CMD_SET_ROI_REGIONS_PARAM,
+    MPP_VENC_CMD_SET_MIRROR,
+    MPP_VENC_CMD_SET_SLICE,
+    MPP_VENC_CMD_SET_FRAMERATE,
+    MPP_VENC_CMD_SET_RATE_CONTROL,
+    MPP_VENC_CMD_SET_CROP,
+    MPP_VENC_CMD_SET_FORCE_IDR
+} MppVencCmd;
+
+/**
+ * @brief Frame buffer input mode for encoder
+ */
+typedef enum _VencFrameBufMode {
+    VENC_FRAME_BUF_DMABUF_INTERNAL = 0, /**< encoder allocates dma-buf internally */
+    VENC_FRAME_BUF_NORMAL_INTERNAL,     /**< encoder allocates mmap internally */
+    VENC_FRAME_BUF_DMABUF_EXTERNAL,     /**< APP provides dma-buf via VB pool */
+    VENC_FRAME_BUF_MAX
+} VencFrameBufMode;
+
+/**
+ * @brief Rate control mode
+ */
+typedef enum _VencRcMode {
+    VENC_RC_MODE_FIXQP = 0, /**< fixed QP */
+    VENC_RC_MODE_CBR,       /**< constant bitrate */
+    VENC_RC_MODE_VBR,       /**< variable bitrate */
+    VENC_RC_MODE_CVBR,      /**< constrained VBR */
+    VENC_RC_MODE_MAX
+} VencRcMode;
+
+/* ======================== Structures ======================== */
+
+typedef struct _VencRcAttr {
+    VencRcMode  enRcMode;             /**< rate control mode */
+    U32         u32BitRate;           /**< target bitrate in bps */
+    U32         u32MaxBitRate;        /**< max bitrate for CVBR */
+    U32         u32MinQp;             /**< min QP for RC */
+    U32         u32MaxQp;             /**< max QP for RC */
+    U32         u32IQp;               /**< I-frame QP (FIXQP mode) */
+    U32         u32PQp;               /**< P-frame QP (FIXQP mode) */
+    U32         u32BQp;               /**< B-frame QP (FIXQP mode) */
+} VencRcAttr;
+
+typedef struct _VencCropAttr {
+    S32     s32Left;
+    S32     s32Right;
+    S32     s32Top;
+    S32     s32Bottom;
+} VencCropAttr;
+
+#define MPP_MAX_FRAME_REGIONS 16
+typedef struct _VencRegion {
+    U16     u16MbxLeft;     /**< X coordinate of the left most macroblock */
+    U16     u16MbxRight;    /**< X coordinate of the right most macroblock */
+    U16     u16MbyTop;      /**< Y coordinate of the top most macroblock */
+    U16     u16MbyBottom;   /**< Y coordinate of the bottom most macroblock */
+    S16     s16QpDelta;     /**< QP delta value. This region will be encoded with qp = qp_default + qp_delta. */
+} VencRegion;
+
+typedef struct _VencRoiAttr {
+    U32         u32PicIndex;
+    U8          u8QpPresent;
+    U8          u8Qp;
+    U8          u8RoiPresent;
+    U8          u8NumRoi;
+    VencRegion  stRoi[MPP_MAX_FRAME_REGIONS];
+} VencRoiAttr;
+
+
+/**
+ * @brief VENC channel attributes (set before VENC_EnableChn)
+ */
+typedef struct _VencChnAttr {
+    MppStreamCodecType eCodecType;    /**< H264 / H265 / MJPEG */
+    MppPixelFormat eInputPixelFormat; /**< input frame pixel format */
+    U32 u32Width;                     /**< input frame width */
+    U32 u32Height;                    /**< input frame height */
+    U32 u32Align;                     /**< buffer stride alignment */
+    U32 u32Bitrate;                   /**< target bitrate in bps */
+    U32 u32FrameRate;                 /**< frame rate */
+    U32 u32Gop;                       /**< GOP size */
+    U32 u32Profile;                   /**< codec profile (0 = default) */
+    U32 u32RotateDegree;              /**< 0 / 90 / 180 / 270 */
+    VencFrameBufMode eFrameBufMode;   /**< frame buffer mode */
+    VencRcMode eRcMode;               /**< rate control mode */
+    U32 u32MinQp;                     /**< min QP for RC */
+    U32 u32MaxQp;                     /**< max QP for RC */
+    U32 u32IQp;                       /**< I-frame QP (FIXQP mode) */
+    U32 u32PQp;                       /**< P-frame QP (FIXQP mode) */
+    U32 u32BQp;                       /**< B-frame QP (FIXQP mode) */
+} VencChnAttr;
+
+/**
+ * @brief VENC channel status (read-only, queried via VENC_QueryStatus)
+ */
+typedef struct _VencChnStatus {
+    U32 u32LeftInputFrames;   /**< pending input frames */
+    U32 u32LeftOutputStreams; /**< encoded streams available for output */
+    U32 u32Width;             /**< current encode width */
+    U32 u32Height;            /**< current encode height */
+    BOOL bEndOfStream;        /**< EOS reached */
+} VencChnStatus;
+
+#ifdef __cplusplus
+#if __cplusplus
+}
+#endif
+#endif /* __cplusplus */
+
+#endif /*VENC_TYPE_H */
