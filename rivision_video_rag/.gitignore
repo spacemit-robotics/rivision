@@ -17,6 +17,8 @@ src/rivision_hub_x86/hub_proxy/hub_proxy
 src/rivision_hub_x86/hub_proxy/bin/
 # worker migrate-tool 构建产物 (Go 迁移工具, 走 `go build -o migrate-tool ./cmd/migrate-tool/` 重新生成)
 src/rivision_worker/worker_app/migrate-tool
+# worker_app 构建产物 (Go 二进制, 走 `make worker_app` 重新生成)
+src/rivision_worker/worker_app/bin/
 
 # === 模型文件（setup-deps.sh 下载）===
 *.onnx
