@@ -606,7 +606,20 @@ namespace vp_nodes {
         // when a model is broken: a pipeline that runs with a broken model
         // publishes nothing at all, and it looks like a pipeline that is
         // alive.
+        //
+        // WHY IT ASKS THE HANDLE AND NOT A COPY OF ITS OWN:
+        //
+        // the session belongs to the handle, and the handle is SHARED by the
+        // nodes that watch the same model.  the node used to keep its own
+        // copy of the reason, and that copy was only written by the worker,
+        // on its first batch: a pipeline that created the session EAGERLY
+        // (see vp_model_registry::seal()) then had the failure in the handle
+        // and NOT in the copy, and the check passed for a model that could
+        // not be loaded at all.  the handle is the single source of truth.
         std::string model_load_error() const {
+            if (m_handle != nullptr) {
+                return m_handle->session_error();
+            }
             std::lock_guard<std::mutex> guard(m_model_error_mutex);
             return m_model_load_error;
         }

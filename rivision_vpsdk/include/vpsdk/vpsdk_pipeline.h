@@ -189,6 +189,40 @@ namespace vpsdk {
     };
 
     // ---------------------------------------------------------------------
+    // a model that the pipeline left out.
+    // ---------------------------------------------------------------------
+    //
+    // it is what Pipeline::skipped_models() returns for every model whose
+    // ModelConfig::on_unavailable is Skip and that could not be made
+    // available.
+    //
+    // WHY THE APPLICATION MUST READ IT:
+    //
+    // a pipeline that loses a model still runs, and it looks healthy: the
+    // frames flow, the report says "running", and the detections of the lost
+    // model are simply absent.  the reason ("the gguf is truncated", "the
+    // onnx is not there") is the difference between a deployment that works
+    // and a deployment that silently does half of its job.
+    struct VPSDK_API SkippedModel {
+        // the id of the model, as the configuration declares it.
+        std::string model_id;
+
+        // the kind of the failure, from the taxonomy of ErrorCode
+        // (ModelLoadFailed for a model that could not be loaded).
+        ErrorCode code = ErrorCode::Unknown;
+
+        // the human readable reason: it names the file and the failure.
+        std::string reason;
+
+        // true when the failure is about the model of the npu, false when
+        // it is about the text decoder of a vlm (the gguf).
+        //
+        // the two are different files of the same model, and the operator
+        // fixes them in different places.
+        bool text_decoder = false;
+    };
+
+    // ---------------------------------------------------------------------
     // the PIPELINE.
     // ---------------------------------------------------------------------
     class VPSDK_API Pipeline {
@@ -418,6 +452,23 @@ namespace vpsdk {
         //
         // THREAD SAFETY: it is safe to call it from any thread.
         std::string report() const;
+
+        // -----------------------------------------------------------------
+        // the MODELS that the pipeline left out.
+        // -----------------------------------------------------------------
+        //
+        // it is the list of the models whose ModelConfig::on_unavailable is
+        // Skip and that could not be made available: the pipeline runs with
+        // the rest of its models, and this is the only way for the
+        // application to know WHICH one is missing and WHY.
+        //
+        // it is EMPTY for a pipeline where everything loaded, and it is
+        // always empty when every model is FailFast (a failure would have
+        // thrown instead).
+        //
+        // THREAD SAFETY: it is safe to call it from any thread, and the list
+        // does not change after the construction of the pipeline.
+        std::vector<SkippedModel> skipped_models() const;
 
         // -----------------------------------------------------------------
         // the UPTIME of the pipeline, in milliseconds.

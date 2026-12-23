@@ -179,6 +179,14 @@ namespace vpsdk {
         // of the run.
         vpsdk::OnDemandCallback on_demand_callback;
 
+        // the models that the pipeline LEFT OUT, with the reason.
+        //
+        // it is filled during the construction (see Pipeline::build), and it
+        // never changes afterwards: the pipeline is built once.  it is the
+        // answer of skipped_models(), and it is the ONLY trace of a model
+        // that the deployment asked for and did not get.
+        std::vector<vpsdk::SkippedModel> skipped_models;
+
         // the TRIGGERS of the pipeline, and the moment of their last
         // firing (the debounce).
         //
@@ -589,6 +597,20 @@ namespace vpsdk {
                                  int frame_index,
                                  uint64_t pts_us,
                                  const std::vector<vp_nodes::vp_on_demand_named_input>& inputs = {});
+
+        // the policy of a model when it is not available (see
+        // ModelConfig::on_unavailable).
+        //
+        // it is FailFast for a model that the configuration does not declare:
+        // an id that nobody knows is not a model that may be skipped.
+        OnUnavailable on_unavailable_of(const std::string& model_id) const {
+            for (const auto& model : config.models) {
+                if (model.id == model_id) {
+                    return model.on_unavailable;
+                }
+            }
+            return OnUnavailable::FailFast;
+        }
 
         // the number of the firings of the triggers, per trigger id.
         std::map<std::string, uint64_t> trigger_fires;

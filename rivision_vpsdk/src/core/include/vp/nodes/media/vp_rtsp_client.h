@@ -752,8 +752,14 @@ private:
     std::mutex m_au_queue_mutex;
     std::condition_variable m_au_queue_not_empty;
     std::condition_variable m_au_queue_not_full;
-    bool m_reader_run = false;
-    bool m_reader_stop = false;
+    // ★ BOTH FLAGS ARE READ WITHOUT THE LOCK, FROM OTHER THREADS.
+    //
+    //   read_packet() reads them on the consumer thread while reader_run()
+    //   writes them on the reader thread: a plain bool there is a data race,
+    //   whatever the lock protects at the write site. writer_* reads them in
+    //   the diagnostics, and stop_reader() reads them while joining.
+    std::atomic<bool> m_reader_run {false};
+    std::atomic<bool> m_reader_stop {false};
     std::thread m_reader_thread;
 
     // the access units that were dropped because the queue was full, and

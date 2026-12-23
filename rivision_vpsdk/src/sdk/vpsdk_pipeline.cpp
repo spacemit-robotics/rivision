@@ -1708,6 +1708,102 @@ namespace vpsdk {
         }
 
         // -------------------------------------------------------------------
+        // 3b. the PRE-FLIGHT of the models.
+        // -------------------------------------------------------------------
+        //
+        // WHY IT IS DONE HERE, BEFORE ANY NODE IS CREATED:
+        //
+        // the load of a model is the one step that the SDK does EAGERLY (the
+        // text decoder of a vlm is a resident file that is read at the
+        // startup), and it is the one that fails for reasons that are NOT
+        // the configuration: the gguf is missing, it is truncated, the
+        // memory is short.
+        //
+        // when the application says that such a model may be LEFT OUT (see
+        // ModelConfig::on_unavailable), the pipeline must know it BEFORE it
+        // builds the triggers, the osd and the cameras that refer to it:
+        // pruning them afterwards would mean walking the whole graph again,
+        // and forgetting one of them would leave a dangling reference.
+        //
+        // the set below is the single source of truth: everything that
+        // follows asks it, and nothing refers to a model that is in it.
+        std::set<std::string> unavailable_models;
+        {
+            // ONE LOAD PER DISTINCT FILE: two vlm models often share the
+            // same gguf, and the second one must not read the file again.
+            for (const auto& model : config.models) {
+                // the text decoder is a thing of the EPISODIC models: they
+                // are the ones that run a vlm on demand.  a detector never
+                // gets one, and the pre-flight must not load a file that the
+                // build below would not use.
+                if (!model.on_demand || model.text_model_path.empty()) {
+                    continue;
+                }
+                std::shared_ptr<vp_nodes::vp_text_decoder> decoder;
+                {
+                    std::lock_guard<std::mutex> guard(m_impl->text_decoders_mutex);
+                    const auto found = m_impl->text_decoders.find(model.text_model_path);
+                    if (found != m_impl->text_decoders.end()) {
+                        decoder = found->second;
+                    }
+                }
+                if (decoder == nullptr) {
+                    vp_nodes::vp_text_decoder_options decoder_options;
+                    decoder_options.model_path = model.text_model_path;
+                    decoder_options.context_size = model.text_context_size;
+                    decoder_options.threads = model.text_threads;
+                    decoder_options.max_new_tokens = model.text_max_tokens;
+                    decoder_options.hidden_size = model.text_hidden_size;
+                    if (!model.text_prompt.empty()) {
+                        decoder_options.prompt = model.text_prompt;
+                    }
+                    auto created = std::make_shared<vp_nodes::vp_text_decoder>(
+                        decoder_options);
+                    if (!created->load()) {
+                        // ------------------------------------------------------------------
+                        // THE DECODER COULD NOT BE LOADED.
+                        // ------------------------------------------------------------------
+                        //
+                        // the model is not available: the gguf is missing, it is
+                        // truncated, it is not a gguf, or the memory is short.
+                        //
+                        // THE APPLICATION DECIDES what that means:
+                        //
+                        //   FailFast: it is an error of the pipeline.  It is NOT an
+                        //             InvalidArgument: the configuration is right,
+                        //             the model is what failed.
+                        //
+                        //   Skip    : the model is left out, the pipeline runs with
+                        //             the rest of its models, and the reason is kept
+                        //             for skipped_models().  A vlm that enriches an
+                        //             alarm is an EXTRA, and the alarm is still worth
+                        //             raising without its description.
+                        const std::string reason =
+                            "the text decoder of the model '" + model.id +
+                            "' cannot be loaded: " + created->last_error();
+                        if (model.on_unavailable == OnUnavailable::FailFast) {
+                            throw vpsdk::Error(reason, vpsdk::ErrorCode::ModelLoadFailed);
+                        }
+                        VP_WARN(vp_utils::string_format(
+                            "[vpsdk] %s (the model is SKIPPED, see "
+                            "ModelConfig::on_unavailable)", reason.c_str()));
+                        SkippedModel skipped;
+                        skipped.model_id = model.id;
+                        skipped.code = ErrorCode::ModelLoadFailed;
+                        skipped.reason = reason;
+                        skipped.text_decoder = true;
+                        m_impl->skipped_models.push_back(std::move(skipped));
+                        unavailable_models.insert(model.id);
+                        continue;
+                    }
+                    decoder = created;
+                    std::lock_guard<std::mutex> guard(m_impl->text_decoders_mutex);
+                    m_impl->text_decoders.emplace(model.text_model_path, decoder);
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
         // the STATE of the TRIGGERS.
         // -------------------------------------------------------------------
         //
@@ -1715,6 +1811,35 @@ namespace vpsdk {
         // result that matches therefore fires immediately, and the
         // debounce only applies to the firings that follow it.
         for (const auto& trigger : config.triggers) {
+            // ----------------------------------------------------------------
+            // a trigger that watches a model that is NOT THERE is not created.
+            // ----------------------------------------------------------------
+            //
+            // it would never fire: the results of a model that was left out
+            // are never published, and the trigger would wait for them for
+            // ever.  it would also appear in the report as a trigger that
+            // fires zero times, which is exactly the misleading state that
+            // skipped_models() exists to avoid.
+            //
+            // the pruning is the JSON of the configuration, not the code:
+            // the application is told which model is missing, and the
+            // trigger is silently absent because the model it describes is
+            // absent too.
+            {
+                bool watches_unavailable = false;
+                for (const auto& model_id : trigger.model_ids) {
+                    if (unavailable_models.count(model_id) > 0) {
+                        watches_unavailable = true;
+                        break;
+                    }
+                }
+                if (watches_unavailable) {
+                    VP_WARN(vp_utils::string_format(
+                        "[vpsdk] the trigger '%s' watches a model that was "
+                        "skipped: it is not created", trigger.id.c_str()));
+                    continue;
+                }
+            }
             // the state holds atomic counters: it is neither copyable nor
             // movable, so it is built IN PLACE.
             m_impl->triggers.emplace_back();
@@ -1726,6 +1851,14 @@ namespace vpsdk {
         // the STATE of the ON DEMAND TRIGGERS.
         // -------------------------------------------------------------------
         for (const auto& trigger : config.on_demand_triggers) {
+            // the same rule as above: the trigger of a skipped model would
+            // ask for a run that can never happen.
+            if (unavailable_models.count(trigger.model_id) > 0) {
+                VP_WARN(vp_utils::string_format(
+                    "[vpsdk] the on demand trigger '%s' asks for a model that "
+                    "was skipped: it is not created", trigger.id.c_str()));
+                continue;
+            }
             // see above: the atomic counters forbid a move.
             m_impl->on_demand_triggers.emplace_back();
             m_impl->on_demand_triggers.back().config = trigger;
@@ -2034,6 +2167,17 @@ namespace vpsdk {
             if (!model.on_demand) {
                 continue;
             }
+            // ----------------------------------------------------------------
+            // a model that the pre-flight LEFT OUT gets no node.
+            // ----------------------------------------------------------------
+            //
+            // its decoder could not be loaded, and the pipeline runs without
+            // it: no node means that nothing can run it, that no trigger can
+            // find it, and that the picture of the detectors is not copied
+            // for a consumer that does not exist.
+            if (unavailable_models.count(model.id) > 0) {
+                continue;
+            }
             vp_nodes::vp_on_demand_infer_options options;
             options.model_id = model.id;
             options.model_path = model.model_path;
@@ -2084,25 +2228,15 @@ namespace vpsdk {
                 std::lock_guard<std::mutex> guard(m_impl->text_decoders_mutex);
                 auto found = m_impl->text_decoders.find(model.text_model_path);
                 if (found == m_impl->text_decoders.end()) {
-                    vp_nodes::vp_text_decoder_options decoder_options;
-                    decoder_options.model_path = model.text_model_path;
-                    decoder_options.context_size = model.text_context_size;
-                    decoder_options.threads = model.text_threads;
-                    decoder_options.max_new_tokens = model.text_max_tokens;
-                    decoder_options.hidden_size = model.text_hidden_size;
-                    if (!model.text_prompt.empty()) {
-                        decoder_options.prompt = model.text_prompt;
-                    }
-                    auto decoder = std::make_shared<vp_nodes::vp_text_decoder>(
-                        decoder_options);
-                    if (!decoder->load()) {
-                        throw vpsdk::Error(
-                            "the text decoder of the model '" + model.id +
-                                "' cannot be loaded: " + decoder->last_error(),
-                            vpsdk::ErrorCode::InvalidArgument);
-                    }
-                    found = m_impl->text_decoders.emplace(
-                        model.text_model_path, decoder).first;
+                    // ------------------------------------------------------------------
+                    // THE DECODER IS NOT THERE.
+                    // ------------------------------------------------------------------
+                    //
+                    // the pre-flight (see above) loads every decoder, and it
+                    // either threw or left the model out.  a model that
+                    // reaches this point with a decoder that was not loaded
+                    // is a model that was SKIPPED: its node is not created.
+                    continue;
                 }
                 options.text_decoder = found->second;
             }
@@ -3214,25 +3348,96 @@ namespace vpsdk {
         // the pipeline therefore REFUSES to start when a model is broken,
         // and the error says WHICH model and WHY.
         // -------------------------------------------------------------------
+        //
+        // THE SESSIONS ARE CREATED HERE, AND NOT BY THE FIRST FRAME.
+        //
+        // WHY: the check below reads the failure of the creation of a
+        // session, and a session that was never created has no failure to
+        // report -- it is EMPTY, and the check would pass for a model that
+        // cannot be loaded at all.  the check used to be exactly that: a
+        // check of a field that only the first batch of the worker could
+        // fill, so it always passed, and the broken model was discovered
+        // later, silently.
+        //
+        // IT IS SAFE TO DO IT NOW: the mask of the cores of a model depends
+        // on the OTHER models, and this is the first moment where the whole
+        // set of them is registered (the pipeline is built).  It is the
+        // moment that vp_model_registry::seal() was written for.
+        //
+        // THE PRICE IS THE STARTUP TIME: the creation of a session takes
+        // about 500 ms (the kernels are loaded in the npu), and it is paid
+        // once per distinct model.  A pipeline that starts is a pipeline
+        // that will run, and 500 ms once is cheaper than a camera that
+        // silently detects nothing for ever.
+        vp_nodes::vp_model_registry::instance().seal();
         {
-            std::string broken_model;
-            std::string reason;
-            for (const auto& detector : m_impl->detectors) {
-                if (detector == nullptr) {
-                    continue;
+            // ------------------------------------------------------------------
+            // EVERY broken model is examined, and not only the first one.
+            // ------------------------------------------------------------------
+            //
+            // the loop used to stop at the first failure, and a pipeline with
+            // two broken models then reported one of them and threw -- or,
+            // with the Skip policy, left the second one running with a dead
+            // session, which is the silent camera that this whole block is
+            // for.
+            //
+            // IT READS THE REGISTRY, AND NOT THE DETECTORS.
+            //
+            // the failure belongs to the HANDLE of the model, and some models
+            // have no detector at all: a CASCADE eats the boxes of another
+            // model, and an EPISODIC model (a vlm) runs only when it is
+            // asked.  a loop over m_impl->detectors never saw them, so a
+            // broken cascade or a broken vlm was accepted here and failed
+            // silently on its first use -- the exact defect that this block
+            // exists to prevent.  the registry knows every model.
+            for (const auto& failure :
+                 vp_nodes::vp_model_registry::instance().session_failures()) {
+                const std::string& broken_model = failure.first;
+                const std::string& reason = failure.second;
+                // ------------------------------------------------------------------
+                // THE APPLICATION DECIDES, exactly as it does at the build time.
+                // ------------------------------------------------------------------
+                //
+                // the policy of the model is applied here too, and the two
+                // paths must agree, otherwise the same broken file would be
+                // fatal for one model and not for another.
+                const OnUnavailable policy = m_impl->on_unavailable_of(broken_model);
+                if (policy == OnUnavailable::FailFast) {
+                    throw model_error(
+                        "the model '" + broken_model + "' cannot be loaded: " + reason +
+                        ". the pipeline is not started: it would run, and it would "
+                        "publish NO detection at all.");
                 }
-                const std::string error_text = detector->model_load_error();
-                if (!error_text.empty()) {
-                    broken_model = detector->model_id();
-                    reason = error_text;
-                    break;
+                // ------------------------------------------------------------------
+                // the model is LEFT OUT: its worker is stopped, and the reason is
+                // kept.
+                // ------------------------------------------------------------------
+                //
+                // WHY THE WORKER IS STOPPED: a detector whose session failed
+                // still consumes the frames of its cameras (it pops them from
+                // the queue, builds the batch, and fails in the inference): the
+                // cameras would be decoded and thrown away by a model that
+                // cannot see anything, and the other models of the same
+                // pipeline would never get those frames.
+                VP_WARN(vp_utils::string_format(
+                    "[vpsdk] the model '%s' cannot be loaded: %s (the model is "
+                    "SKIPPED, see ModelConfig::on_unavailable)",
+                    broken_model.c_str(), reason.c_str()));
+                // the node of the frame path, if this model has one: the
+                // cascade and the episodic model are stopped by the teardown,
+                // and a detector must stop taking frames NOW.
+                for (const auto& detector : m_impl->detectors) {
+                    if (detector != nullptr && detector->model_id() == broken_model) {
+                        detector->stop_worker();
+                        break;
+                    }
                 }
-            }
-            if (!broken_model.empty()) {
-                throw model_error(
-                    "the model '" + broken_model + "' cannot be loaded: " + reason +
-                    ". the pipeline is not started: it would run, and it would "
-                    "publish NO detection at all.");
+                SkippedModel skipped;
+                skipped.model_id = broken_model;
+                skipped.code = ErrorCode::ModelLoadFailed;
+                skipped.reason = reason;
+                skipped.text_decoder = false;
+                m_impl->skipped_models.push_back(std::move(skipped));
             }
         }
 
@@ -3929,6 +4134,15 @@ namespace vpsdk {
                 break;
             }
         }
+        for (const auto& skipped : m_impl->skipped_models) {
+            if (skipped.model_id == model_id) {
+                VP_WARN(vp_utils::string_format(
+                    "[vpsdk] the run of the model '%s' was asked, but the model "
+                    "was SKIPPED when the pipeline was built: %s",
+                    model_id.c_str(), skipped.reason.c_str()));
+                return false;
+            }
+        }
         if (!episodic) {
             VP_WARN(vp_utils::string_format(
                 "[vpsdk] the run of the model '%s' was asked, but the model is "
@@ -3985,6 +4199,17 @@ namespace vpsdk {
             if (model.id == model_id) {
                 episodic = model.on_demand;
                 break;
+            }
+        }
+        // a model that was LEFT OUT is not runnable, whatever its
+        // configuration says: the answer is the same as the one above.
+        for (const auto& skipped : m_impl->skipped_models) {
+            if (skipped.model_id == model_id) {
+                VP_WARN(vp_utils::string_format(
+                    "[vpsdk] the run of the model '%s' was asked, but the model "
+                    "was SKIPPED when the pipeline was built: %s",
+                    model_id.c_str(), skipped.reason.c_str()));
+                return false;
             }
         }
         if (!episodic) {
@@ -4272,8 +4497,29 @@ namespace vpsdk {
             }
         }
 
+        // -------------------------------------------------------------------
+        // the MODELS THAT WERE LEFT OUT.
+        // -------------------------------------------------------------------
+        //
+        // a model that the configuration asked for and that the pipeline did
+        // not get is the first thing the operator must see: the pipeline
+        // runs, and it does less than what the deployment believes.
+        if (!m_impl->skipped_models.empty()) {
+            out << "\n=== the models that were skipped ===\n";
+            for (const auto& skipped : m_impl->skipped_models) {
+                out << "  " << skipped.model_id
+                    << "  (" << (skipped.text_decoder ? "the text decoder" : "the model")
+                    << ", " << error_code_name(skipped.code) << ")"
+                    << "  because " << skipped.reason << "\n";
+            }
+        }
+
         out << "################ vpsdk report ################\n";
         return out.str();
+    }
+
+    std::vector<SkippedModel> Pipeline::skipped_models() const {
+        return m_impl->skipped_models;
     }
 
     int64_t Pipeline::uptime_ms() const {

@@ -67,8 +67,9 @@
 
 namespace {
 
-    // the directory of the models of the board.
-    const char* kModels = "/home/bianbu/video_pipe_sdk/models";
+    // the directory of the models: the layout mirrors the model zoo, so the
+    // files are under model_zoo/ and not at the root of models/.
+    const char* kModels = "/home/bianbu/video_pipe_sdk/models/model_zoo";
 
     // the labels of the tokens of the cn_clip tokenizer are not shipped: the
     // ids are made up, and they are enough for the check.
@@ -191,15 +192,15 @@ int main(int argc, char** argv) {
     // the host.
     vpsdk::ModelConfig detector;
     detector.id = "guard";
-    detector.model_path = std::string(kModels) + "/yolov8n.q_b4.onnx";
-    detector.labels_path = std::string(kModels) + "/coco.names";
+    detector.model_path = std::string(kModels) + "/vision/yolov8/yolov8n.q_b4.onnx";
+    detector.labels_path = std::string(kModels) + "/vision/yolov8/coco.names";
     detector.input_width = 640;
     detector.input_height = 640;
 
     // the vision tower takes a picture, and it gives a vector.
     vpsdk::ModelConfig vision;
     vision.id = "clip_vision";
-    vision.model_path = std::string(kModels) + "/clip/cn_clip_vision_dynamic_v2.onnx";
+    vision.model_path = std::string(kModels) + "/embed/cn_clip_vision_dynamic_v2.onnx";
     vision.input_width = 224;
     vision.input_height = 224;
     vision.on_demand = true;
@@ -223,7 +224,7 @@ int main(int argc, char** argv) {
     // the text tower takes TWO int64 tensors.
     vpsdk::ModelConfig text = vision;
     text.id = "clip_text";
-    text.model_path = std::string(kModels) + "/clip/cn_clip_text_dynamic_v2.onnx";
+    text.model_path = std::string(kModels) + "/embed/cn_clip_text_dynamic_v2.onnx";
     text.input_normalization = vpsdk::Normalization();
 
     // ------------------------------------------------------------------

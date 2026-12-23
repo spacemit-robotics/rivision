@@ -47,6 +47,45 @@ namespace vpsdk {
     };
 
     // ---------------------------------------------------------------------
+    // what the pipeline does when a model cannot be made available.
+    // ---------------------------------------------------------------------
+    //
+    // it is a field of ModelConfig, and it is PER MODEL: the detectors of a
+    // pipeline are not all as important as each other.  a detector that
+    // disappears stops the product, while a vlm that enriches an alarm is
+    // an EXTRA: the alarm is still worth raising without its description.
+    //
+    // WHY IT EXISTS:
+    //
+    // without it, the only way to run a pipeline with an enriching model was
+    // to RECONSTRUCT the whole pipeline without it.  the reconstruction
+    // restarts the decoders, drops the frames in flight, and races with the
+    // threads of the pipeline that is being torn down -- it is a cure that is
+    // worse than the disease for a model that is only an extra.
+    enum class OnUnavailable {
+        // the failure is an error of the pipeline: the construction of the
+        // pipeline throws a vpsdk::Error (see ErrorCode).
+        //
+        // it is the DEFAULT, and the behaviour of an application that does
+        // not know this field is unchanged.
+        FailFast,
+
+        // the model is SKIPPED: the pipeline is built without it, and it
+        // runs with the rest of its models.
+        //
+        // THE PIPELINE CLEANS UP AFTER IT: a trigger that watches the
+        // model, the osd that draws it and the on demand index that points
+        // at it are pruned, so that nothing refers to a model that does not
+        // exist.
+        //
+        // THE APPLICATION IS TOLD: Pipeline::skipped_models() names the
+        // model and the reason.  a silent skip is not allowed: a pipeline
+        // that quietly loses a detector looks like a pipeline that detects
+        // nothing, and the deployment has no way to tell them apart.
+        Skip,
+    };
+
+    // ---------------------------------------------------------------------
     // the configuration of the inference of ONE model.
     // ---------------------------------------------------------------------
     struct VPSDK_API ModelConfig {
@@ -179,6 +218,19 @@ namespace vpsdk {
         // the limit is applied BY THE SCHEDULER, and not by the application:
         // the application never writes a core mask.
         int max_cores = 0;
+
+        // what the pipeline does when THIS model cannot be made available
+        // (see OnUnavailable).
+        //
+        // FailFast (the default): the construction of the pipeline throws.
+        // Skip: the model is left out, the pipeline runs with the others,
+        // and Pipeline::skipped_models() tells the application why.
+        //
+        // it applies to the load of the model of the npu AND to the load of
+        // the text decoder of a vlm: they are both "this model is not
+        // available", and the application should not have to tell them
+        // apart.
+        OnUnavailable on_unavailable = OnUnavailable::FailFast;
 
         // ----------------------------------------------------------------
         // the TRACKING of the detections.

@@ -299,6 +299,26 @@ namespace vp_nodes {
         // the number of the models that are loaded.
         size_t loaded_model_count() const;
 
+        // ----------------------------------------------------------------
+        // the models whose session could NOT be created.
+        // ----------------------------------------------------------------
+        //
+        // it is the answer of seal() that the application can READ: the id
+        // of every model whose session failed, with the reason.
+        //
+        // WHY IT IS ON THE REGISTRY AND NOT ON A NODE:
+        //
+        // the failure belongs to the HANDLE, and the handle is shared by
+        // every node that watches the model -- and some models have no
+        // node of the frame path at all (a cascade, an episodic model).  a
+        // check that walks the list of the DETECTORS therefore misses them
+        // entirely: a broken cascade or a broken vlm passed the check of
+        // start() and failed silently on its first use.
+        //
+        // the registry is the only place that knows EVERY model, so the
+        // check of the pipeline reads the answer from here.
+        std::vector<std::pair<std::string, std::string>> session_failures() const;
+
         // the number of the sessions that are alive.
         size_t live_session_count() const;
 

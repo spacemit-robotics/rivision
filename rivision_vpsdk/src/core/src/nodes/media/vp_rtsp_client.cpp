@@ -753,7 +753,21 @@ void vp_rtsp_client::start_reader() {
             return;
         }
         m_reader_stop = false;
-        m_reader_run = false;
+        // ★ THE READER IS DECLARED BEFORE IT EXISTS.
+        //
+        //   read_packet() takes the QUEUE path only when m_reader_run is
+        //   set (see its first branch). It used to be set by reader_run()
+        //   itself, at the top of the thread: between the creation of the
+        //   thread below and that first line, a consumer found both flags
+        //   false and read the socket DIRECTLY -- on the same m_recv_buffer
+        //   as the reader, which has no lock of its own. The result was a
+        //   double free of the buffer of the vector (measured on the board
+        //   with an instrumented build: vp_rtsp_client.cpp:1781 reached
+        //   from reader_run and from read_packet at the same time).
+        //
+        //   the flag therefore means "a reader is in charge of the socket",
+        //   not "the reader has reached its loop".
+        m_reader_run = true;
         m_au_queue.clear();
         m_queue_depth.store(0);
         m_overflow_waiting_key = false;

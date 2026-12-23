@@ -19,8 +19,14 @@ foreach(test_name ${VPSDK_API_TESTS})
     target_compile_options(${test_name} PRIVATE -Wall -Wextra)
 
     add_test(NAME api.${test_name} COMMAND ${test_name})
+    # the working directory is the SOURCE root: the configuration of the
+    # tests names the models with a RELATIVE path ("models/model_zoo/..."),
+    # and the build directory has no models.  running them from the build
+    # tree made every test that builds a pipeline fail with "the model file
+    # does not exist", which is a failure of the harness and not of the sdk.
     set_tests_properties(api.${test_name} PROPERTIES
         TIMEOUT 120
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "api")
 endforeach()
 

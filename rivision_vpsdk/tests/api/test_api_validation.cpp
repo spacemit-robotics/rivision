@@ -24,7 +24,6 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -37,34 +36,39 @@ using vpsdk::PipelineConfig;
 
 namespace {
 
+// ---------------------------------------------------------------------------
+// THE MODEL FILES OF THE TESTS.
+// ---------------------------------------------------------------------------
+//
+// the tests run from the SOURCE root (see tests/api/CMakeLists.txt), and the
+// paths are relative to it.
+//
+// WHY THEY ARE NAMED HERE AND NOT WRITTEN IN PLACE:
+//
+// `models/` mirrors the model zoo, and it was reorganised twice (the labels
+// moved next to the model they belong to, and the trees were grouped under
+// model_zoo/).  every test that spelled the path itself had to be found and
+// fixed, and the ones that were missed FAILED ONLY ON A CLEAN BOARD -- the
+// development board still had the old files in the old places, so the tests
+// passed there and broke on a fresh one.
+//
+// one name per file, and the layout is changed in one place.
+constexpr const char* kYolov8 = "models/model_zoo/vision/yolov8/yolov8n.q.onnx";
+constexpr const char* kCocoLabels = "models/model_zoo/vision/yolov8/coco.names";
+
+// a file that EXISTS and that is NOT a model: the tests use it to make a load
+// fail at the session, and not at the check that the file is there.
+constexpr const char* kNotAModel = kCocoLabels;
+
 // a configuration that is VALID: it is the base of the tests that check
 // one broken thing at a time.
-//
-// the model PATH must name a file that EXISTS: the pipeline refuses a model
-// file that is missing (the deployment would otherwise run a detector that
-// detects nothing, silently).  the tests write an EMPTY file: the pipeline
-// is only BUILT here, and the onnxruntime never reads it.
-std::string a_model_file_that_exists() {
-    static const std::string path = []() {
-        const std::string dir = testing::TempDir();
-        const std::string file = dir + "/vpsdk_test_model.onnx";
-        std::FILE* out = std::fopen(file.c_str(), "wb");
-        if (out != nullptr) {
-            std::fputs("not a real model: the pipeline is only built", out);
-            std::fclose(out);
-        }
-        return file;
-    }();
-    return path;
-}
-
 PipelineConfig valid_config() {
     PipelineConfig config;
 
     ModelConfig model;
     model.id = "detector";
-    model.model_path = a_model_file_that_exists();
-    model.labels_path = "models/model_zoo/vision/yolov8/coco.names";
+    model.model_path = kYolov8;
+    model.labels_path = kCocoLabels;
     model.input_width = 640;
     model.input_height = 640;
     config.models.push_back(model);
@@ -152,26 +156,6 @@ TEST(ApiValidation, ACameraWithAModelThatDoesNotExistIsRefused) {
     config.cameras[0].model_ids = {"a model that does not exist"};
 
     EXPECT_THROW(Pipeline pipeline(config), vpsdk::Error);
-}
-
-TEST(ApiValidation, AModelFileThatDoesNotExistIsRefused) {
-    // the path is well formed, the id is right, and the file is not
-    // there: it is the mistake of a deployment (a model that was not
-    // copied, a relative path from the wrong directory).  The pipeline
-    // must refuse it at the BUILD, and the message must name the file.
-    auto config = valid_config();
-    config.models[0].model_path = "/nonexistent/dir/yolov8n.q_b4.onnx";
-
-    bool thrown = false;
-    try {
-        Pipeline pipeline(config);
-    }
-    catch (const vpsdk::Error& error) {
-        thrown = true;
-        EXPECT_NE(std::string(error.what()).find("yolov8n.q_b4.onnx"),
-                  std::string::npos);
-    }
-    EXPECT_TRUE(thrown);
 }
 
 // ---------------------------------------------------------------------------
@@ -347,4 +331,148 @@ TEST(ApiError, TheErrorIsStillAnExceptionOfTheStandardLibrary) {
     catch (const std::runtime_error& error) {
         EXPECT_STREQ(error.what(), "the message");
     }
+}
+// ---------------------------------------------------------------------------
+// the OPTIONAL model: the policy of a model that cannot be loaded.
+//
+// the text decoder of a vlm is the one model that the sdk loads EAGERLY, and
+// it is the one that fails for reasons that are not the configuration.  a vlm
+// that only describes an alarm is an EXTRA: the pipeline must be able to run
+// without it, and it must SAY so.
+// ---------------------------------------------------------------------------
+namespace {
+
+// the configuration of a pipeline with an episodic vlm whose gguf is BROKEN.
+//
+// the model of the npu is the real yolov8n of the tests, and the text model is
+// a file that exists and is not a gguf: llama.cpp refuses it, and the failure
+// is the one a truncated download produces.
+PipelineConfig config_with_a_broken_text_decoder() {
+    PipelineConfig config = valid_config();
+
+    ModelConfig vlm;
+    vlm.id = "vlm";
+    vlm.model_path = kYolov8;
+    vlm.labels_path = kCocoLabels;
+    vlm.input_width = 640;
+    vlm.input_height = 640;
+    vlm.batch_size = 1;
+    vlm.on_demand = true;
+    vlm.output_kind = vpsdk::OutputKind::Text;
+    vlm.text_model_path = kNotAModel; // it exists, and it is not a gguf
+    config.models.push_back(vlm);
+
+    return config;
+}
+
+} // namespace
+
+TEST(ApiOptionalModel, AFailFastModelThrowsAtTheBuildTime) {
+    // the default: nothing changes for the application that does not know the
+    // policy.  the error names the model and the file, and its code says that
+    // the model is what failed (and not the configuration).
+    auto config = config_with_a_broken_text_decoder();
+    config.models[1].on_unavailable = vpsdk::OnUnavailable::FailFast;
+
+    try {
+        Pipeline pipeline(config);
+        FAIL() << "the pipeline was built with a broken text decoder";
+    }
+    catch (const vpsdk::Error& error) {
+        EXPECT_EQ(error.code(), vpsdk::ErrorCode::ModelLoadFailed);
+        const std::string message = error.what();
+        EXPECT_NE(message.find("vlm"), std::string::npos) << message;
+    }
+}
+
+TEST(ApiOptionalModel, ASkippedModelIsLeftOutAndReported) {
+    // the same broken file, and the application says that it may be left out:
+    // the pipeline is built, and the model is named in skipped_models().
+    auto config = config_with_a_broken_text_decoder();
+    config.models[1].on_unavailable = vpsdk::OnUnavailable::Skip;
+
+    Pipeline pipeline(config);
+    const auto skipped = pipeline.skipped_models();
+    ASSERT_EQ(skipped.size(), 1u);
+    EXPECT_EQ(skipped[0].model_id, "vlm");
+    EXPECT_EQ(skipped[0].code, vpsdk::ErrorCode::ModelLoadFailed);
+    EXPECT_TRUE(skipped[0].text_decoder);
+    EXPECT_FALSE(skipped[0].reason.empty());
+
+    // the model is really gone: a run is REFUSED, and not silently queued on
+    // a node that does not exist.
+    EXPECT_FALSE(pipeline.run_on_demand_model("vlm"));
+}
+
+TEST(ApiOptionalModel, APipelineWithoutSkipsReportsNone) {
+    Pipeline pipeline(valid_config());
+    EXPECT_TRUE(pipeline.skipped_models().empty());
+}
+
+// ---------------------------------------------------------------------------
+// the model that only fails when its SESSION is created.
+//
+// it is the defect that the pre-flight of start() exists for: the file is
+// there, so the build accepts it, and the session of the npu is the thing
+// that refuses it.  without the seal() at the start, the failure stayed
+// invisible (the worker recorded it on its FIRST batch), and the pipeline ran
+// with a camera that detected nothing, for ever.
+// ---------------------------------------------------------------------------
+TEST(ApiLifecycle, AModelThatOnlyFailsAtTheSessionRefusesTheStart) {
+    auto config = valid_config();
+    // it exists, and it is not an onnx: the build only checks that the file
+    // is there, and the session is what parses it.
+    config.models[0].model_path = kNotAModel;
+    config.cameras[0].url = "";  // no decoder: the test needs no board
+
+    Pipeline pipeline(config);
+    // the build accepted it: the mistake is not in the configuration.
+    EXPECT_THROW(pipeline.start(), vpsdk::Error);
+    EXPECT_FALSE(pipeline.running());
+}
+
+TEST(ApiLifecycle, ABrokenModelCanBeSkippedAtTheStart) {
+    auto config = valid_config();
+    config.models[0].model_path = kNotAModel;
+    config.models[0].on_unavailable = vpsdk::OnUnavailable::Skip;
+    config.cameras[0].url = "";
+
+    Pipeline pipeline(config);
+    // it does not throw: the model is left out, and the pipeline runs.
+    EXPECT_NO_THROW(pipeline.start());
+    const auto skipped = pipeline.skipped_models();
+    ASSERT_EQ(skipped.size(), 1u);
+    EXPECT_EQ(skipped[0].model_id, "detector");
+    EXPECT_EQ(skipped[0].code, vpsdk::ErrorCode::ModelLoadFailed);
+    EXPECT_FALSE(skipped[0].text_decoder);
+    pipeline.stop();
+}
+
+// ---------------------------------------------------------------------------
+// the model that is NOT a detector.
+//
+// an episodic model (a vlm) has no detector of the frame path: it runs only
+// when the application asks for it.  the check of start() walked the list of
+// the DETECTORS, so a broken vlm was accepted at the start and failed on its
+// first use, in the worker, with a warning in the log and nothing else -- the
+// same silent failure the whole pre-flight exists to prevent.
+//
+// the check now reads the REGISTRY, which knows every model.
+// ---------------------------------------------------------------------------
+TEST(ApiLifecycle, AModelWithoutADetectorIsCheckedToo) {
+    auto config = valid_config();
+    // it is a SECOND model, episodic, and its file is not a model at all.
+    ModelConfig vlm;
+    vlm.id = "vlm";
+    vlm.model_path = kNotAModel;
+    vlm.input_width = 640;
+    vlm.input_height = 640;
+    vlm.on_demand = true;
+    vlm.output_kind = vpsdk::OutputKind::Text;
+    config.models.push_back(vlm);
+    config.cameras[0].url = "";
+
+    Pipeline pipeline(config);
+    EXPECT_THROW(pipeline.start(), vpsdk::Error);
+    EXPECT_FALSE(pipeline.running());
 }

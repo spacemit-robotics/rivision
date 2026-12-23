@@ -1586,6 +1586,33 @@ namespace vp_nodes {
     }
 
     // -------------------------------------------------------------------
+    // session_failures -- every model whose session could not be created.
+    // -------------------------------------------------------------------
+    //
+    // it walks the models of the registry, and not the nodes of a pipeline:
+    // a cascade and an episodic model have no detector, and a check that
+    // walked the detectors missed them (a broken vlm was accepted at the
+    // start, and it failed on its first use).
+    //
+    // the reason is read from the HANDLE, which is the single source of
+    // truth of the state of the session (see vp_model_handle::ensure_session).
+    std::vector<std::pair<std::string, std::string>>
+    vp_model_registry::session_failures() const {
+        std::vector<std::pair<std::string, std::string>> failures;
+        std::lock_guard<std::mutex> guard(m_mutex);
+        for (const auto& item : m_models) {
+            if (item.second.handle == nullptr) {
+                continue;
+            }
+            const std::string error = item.second.handle->session_error();
+            if (!error.empty()) {
+                failures.emplace_back(item.first, error);
+            }
+        }
+        return failures;
+    }
+
+    // -------------------------------------------------------------------
     // note_session_created -- it counts a REAL creation of a session.
     // -------------------------------------------------------------------
     //
